@@ -10,6 +10,7 @@ const {
 const { parseContacts, fillTemplate } = require('./contacts');
 const { handleBinCommand } = require('./bin');
 const { loadKnowledge, loadKnowledgeFiles } = require('./knowledge');
+const { askAI } = require('./ia'); // respaldo con IA de código abierto (Groq)
 const tgUser = require('./telegram-user');
 // Caché de conocimiento. La clave '*' es la general (conocimiento*.txt de la raíz).
 // Un número con "knowledgeFile" carga SOLO sus archivos, aislado del resto.
@@ -622,6 +623,10 @@ class Session {
     if (!reply && isPrivate) {                               // 3) bienvenida: solo en privado (con descanso)
       const cd = Math.max(0, Number(c.autoReplyCooldownMin) || 0) * 60000;
       if (now - (this.greeted.get(jid) || 0) >= cd) { reply = (isOwner && c.ownerWelcome) ? c.ownerWelcome : c.autoReplyWelcome; this.greeted.set(jid, now); }
+    }
+    if (!reply && isPrivate && text) {                       // IA de respaldo: si no hay respuesta en el conocimiento, le pregunta a un modelo abierto (Groq)
+      const ai = await askAI(text, c.aiPrompt || '');
+      if (ai) { reply = ai; this.log('🤖 Respuesta de IA (Groq) para ' + jid.split('@')[0] + '.'); }
     }
     if (!reply && isPrivate && text && c.autoReplyFallback) reply = c.autoReplyFallback;  // no entendió: ofrece opciones
     if (!reply && isGroup) {                                 // lo mencionaron pero sin palabra clave
