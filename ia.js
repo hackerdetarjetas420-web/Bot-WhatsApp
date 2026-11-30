@@ -1,16 +1,16 @@
-// Respaldo con IA de código abierto (Groq).
+// Respaldo con IA de OpenAI.
 // Cuando el bot NO encuentra respuesta en tu conocimiento (.txt), le pregunta a
-// un modelo abierto (Llama/Qwen) a través de Groq y usa su respuesta.
+// OpenAI y usa su respuesta.
 //
 // Para activarlo, en Render agrega la variable de entorno:
-//   GROQ_API_KEY   = tu api key (empieza con gsk_...)
+//   OPENAI_API_KEY = tu api key (empieza con sk-...)
 // Opcionales:
-//   GROQ_MODEL     = modelo a usar (por defecto llama-3.3-70b-versatile)
+//   OPENAI_MODEL   = modelo a usar (por defecto gpt-4o-mini)
 //   IA_PROMPT      = instrucciones base para el asistente
 //
-// Si no hay GROQ_API_KEY, askAI devuelve null y el bot sigue igual que antes.
+// Si no hay OPENAI_API_KEY, askAI devuelve null y el bot sigue igual que antes.
 
-const DEFAULT_MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
+const DEFAULT_MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
 
 const DEFAULT_PROMPT = process.env.IA_PROMPT ||
   'Eres un asistente de atención al cliente por WhatsApp. Responde en español, ' +
@@ -19,15 +19,16 @@ const DEFAULT_PROMPT = process.env.IA_PROMPT ||
   'confirmas y sugiere dejar su pregunta. Para temas generales sí responde directo.';
 
 async function askAI(userText, extraPrompt = '') {
-  const key = process.env.GROQ_API_KEY;
+  const key = process.env.OPENAI_API_KEY;
   if (!key || !userText) return null;
 
   const system = extraPrompt ? (DEFAULT_PROMPT + '\n' + extraPrompt) : DEFAULT_PROMPT;
 
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 12000);
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key },
       body: JSON.stringify({
@@ -41,14 +42,19 @@ async function askAI(userText, extraPrompt = '') {
       }),
       signal: ctrl.signal
     });
-    clearTimeout(timer);
-    if (!res.ok) { console.error('[IA] Groq respondió HTTP ' + res.status); return null; }
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      console.error('[IA] OpenAI respondió HTTP ' + res.status + ' ' + errText.slice(0, 300));
+      return null;
+    }
     const data = await res.json();
     const text = data?.choices?.[0]?.message?.content?.trim();
     return text || null;
   } catch (e) {
-    console.error('[IA] Error al consultar Groq: ' + (e?.message || e));
+    console.error('[IA] Error al consultar OpenAI: ' + (e?.message || e));
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
