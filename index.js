@@ -59,7 +59,8 @@ const loginPage = (step = 'numero', { msg = '', phone = '' } = {}) => {
     ${forms[step] || forms.numero}
   </section>
   <p class="foot">¿Aún no tienes número? Pídeselo a tu proveedor.</p>
-  </div>`);
+  </div>
+  <script>(function(){var a=document.querySelector('.auth');if(a)a.style.minHeight=Math.max(0,window.innerHeight-120)+'px';})();</script>`);
 };
 
 // ---- Activación con código (número de inventario vendido) ----
@@ -256,7 +257,7 @@ function connBadge(s) {
 const CSS = `
 :root{color-scheme:dark;--bg:#050505;--gold:#E5141F;--gold-light:#FF2E3A;--red:#E5141F;--red-hi:#FF2E3A;--red-dark:#8A0A12;--text:#F4F4F5;--muted:#A3A3A8;--line:rgba(255,40,52,.42);--glow:0 0 16px rgba(255,20,35,.22);}
 *{box-sizing:border-box}
-html{min-height:100%;background:var(--bg)}
+html{min-height:100%;background:var(--bg);-webkit-text-size-adjust:100%;text-size-adjust:100%}
 body{font:15px/1.6 Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;background:transparent;color:var(--text);max-width:980px;margin:0 auto;padding:max(34px,calc(env(safe-area-inset-top) + 22px)) 20px max(60px,calc(env(safe-area-inset-bottom) + 30px));position:relative;}
 /* Fondo: negro con rayas diagonales rojas y brillo (fijo, también en iPhone) */
 body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:
@@ -314,10 +315,11 @@ summary::marker{color:var(--red-hi)}
 .auth section{margin:22px 0 0}
 .auth .tag{color:var(--muted);margin:2px 0 0;font-size:15px}
 .auth .foot{color:#6E6E73;font-size:12px;text-align:center;margin-top:26px}
+input,textarea,select{font-size:16px}
 @media(max-width:600px){body{padding:max(30px,calc(env(safe-area-inset-top) + 18px)) 13px max(40px,calc(env(safe-area-inset-bottom) + 24px));font-size:14px;}h1{font-size:27px}section{padding:17px;border-radius:15px;margin:12px 0;}h2{font-size:17px}.grps,.cards{grid-template-columns:1fr}}`;
 
 const BRAND = 'ABSOLUTE DATA <span class="red">· Multi Bot</span>';
-const page = (title, body, refresh = 0) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<title>${esc(title)}</title><style>${CSS}</style>${body}</html>`;
+const page = (title, body, refresh = 0) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover,interactive-widget=resizes-visual">${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<title>${esc(title)}</title><style>${CSS}</style>${body}</html>`;
 
 // ---- Panel principal ----
 app.get('/', (req, res) => {
