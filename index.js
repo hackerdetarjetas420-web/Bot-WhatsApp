@@ -60,7 +60,12 @@ const loginPage = (step = 'numero', { msg = '', phone = '' } = {}) => {
   </section>
   <p class="foot">¿Aún no tienes número? Pídeselo a tu proveedor.</p>
   </div>
-  <script>(function(){var a=document.querySelector('.auth');if(a)a.style.minHeight=Math.max(0,window.innerHeight-120)+'px';})();</script>`);
+  <script>(function(){var a=document.querySelector('.auth');if(a)a.style.minHeight=Math.max(0,window.innerHeight-120)+'px';
+    // Acceso del admin: 5 toques al título cambian el campo "Número" al teclado de letras.
+    var h=document.querySelector('.auth h1'),f=document.querySelector('input[name=phone]'),n=0,t=0;
+    if(h&&f&&f.type!=='hidden'){h.style.cursor='default';h.style.userSelect='none';h.addEventListener('click',function(){var now=Date.now();n=(now-t<1500)?n+1:1;t=now;
+      if(n>=5){n=0;f.setAttribute('inputmode','text');f.setAttribute('autocomplete','off');f.placeholder='usuario';f.value='';f.blur();setTimeout(function(){f.focus();},50);}});}
+  })();</script>`);
 };
 
 // ---- Activación con código (número de inventario vendido) ----
