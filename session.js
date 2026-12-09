@@ -166,6 +166,16 @@ function readJson(file, fallback) {
   try { return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : fallback; }
   catch (e) { console.error('[Multi Bot] Archivo dañado, se usan valores por defecto: ' + file); return fallback; }
 }
+const MAX_RULES = 500, MAX_PENDING = 100;
+const newId = () => require('crypto').randomBytes(5).toString('hex');
+const GREETING_RE = /^(hola|ola|holi|buenas|buen dia|buenos dias|buenas tardes|buenas noches|hey|que onda|gracias|muchas gracias|ok|okey|va|si|no|adios|bye|saludos)\b[\s!.?¡¿]*$/;
+function cleanRule(match, reply) {
+  const m = String(match || '').replace(/[\r\n=]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+  const r = String(reply || '').replace(/\r\n/g, '\n').trim().slice(0, 4000);
+  if (!m) return { error: 'Escribe al menos una palabra o frase.' };
+  if (!r) return { error: 'Escribe la respuesta.' };
+  return { match: m, reply: r };
+}
 const emptyBroadcast = () => ({ status: 'idle', message: '', media: null, queue: [], sent: 0, notOnWhatsApp: 0, failed: 0, total: 0, day: '', sentToday: 0, lastError: '' });
 
 class Session {
@@ -185,6 +195,99 @@ class Session {
     this.groupList = []; this.recent = new Map(); this.warnings = new Map(); this.logs = [];
     this.greeted = new Map(); this.lastAuto = new Map(); this.rudeWarned = new Map(); this.topics = new Map();
     this.lastSent = Date.now(); this.sendingAvisos = false; this.bcRunning = false;
+    this.pendFile = path.join(dir, 'pendientes.json');
+    this.pending = (() => { const v = readJson(this.pendFile, []); return Array.isArray(v) ? v : []; })();
+    // Cada respuesta propia lleva un id para poder editarla o borrarla desde el panel.
+    let fixed = false;
+    this.config.autoReplyRules = (Array.isArray(this.config.autoReplyRules) ? this.config.autoReplyRules : []).filter(r => r && r.match && r.reply);
+    for (const r of this.config.autoReplyRules) if (!r.id) { r.id = newId(); fixed = true; }
+    if (fixed) this.save();
+  }
+
+  // ---- conocimiento propio (respuestas por palabra clave) editable desde el panel ----
+  addRule(match, reply) {
+    const r = cleanRule(match, reply);
+    if (r.error) return r;
+    if (this.config.autoReplyRules.length >= MAX_RULES) return { error: `Máximo ${MAX_RULES} respuestas por número.` };
+    const rule = { id: newId(), ...r };
+    this.config.autoReplyRules.push(rule);
+    this.save();
+    const learned = this.purgePendingMatched(rule);
+    return { ok: true, rule, learned };
+  }
+  updateRule(id, match, reply) {
+    const rule = this.config.autoReplyRules.find(x => x.id === id);
+    if (!rule) return { error: 'Esa respuesta ya no existe.' };
+    const r = cleanRule(match, reply);
+    if (r.error) return r;
+    Object.assign(rule, r);
+    this.save();
+    return { ok: true, rule, learned: this.purgePendingMatched(rule) };
+  }
+  deleteRule(id) {
+    const before = this.config.autoReplyRules.length;
+    this.config.autoReplyRules = this.config.autoReplyRules.filter(x => x.id !== id);
+    if (this.config.autoReplyRules.length !== before) this.save();
+    return { ok: true };
+  }
+  // Pegar varias de golpe (una por línea: palabras = respuesta).
+  importRules(text) {
+    let added = 0, skipped = 0;
+    for (const line of String(text || '').split(/\r?\n/)) {
+      const i = line.indexOf('=');
+      if (i < 0) { if (line.trim()) skipped++; continue; }
+      const r = this.addRule(line.slice(0, i), line.slice(i + 1));
+      if (r.ok) added++; else skipped++;
+    }
+    return { added, skipped };
+  }
+  // ¿Qué contestaría el bot a esta pregunta? (solo conocimiento: propio + general)
+  testQuestion(text) {
+    const own = this.config.autoReplyRules || [];
+    const rule = findRule([...own, ...this.knowledge()], text, []);
+    if (!rule) return null;
+    return { match: rule.match, reply: rule.reply, source: own.includes(rule) ? 'propia' : 'general' };
+  }
+
+  // ---- preguntas que el bot no supo contestar con el conocimiento ----
+  savePending() { if (this.deleted) return; try { fs.writeFileSync(this.pendFile, JSON.stringify(this.pending)); } catch (e) { console.error(`[${this.id}] No se pudo guardar pendientes: ${e.message}`); } }
+  notePending(who, text) {
+    const q = String(text || '').trim().slice(0, 300);
+    const words = [...new Set(tokens(q))];
+    const key = words.join(' ');
+    if (!key || key.length < 4) return;                             // "ok", "si", emojis: no es una pregunta
+    if (GREETING_RE.test(norm(q))) return;                          // saludos y gracias: no hace falta enseñar
+    const now = Date.now();
+    // Junta preguntas parecidas ("envío a Mérida" ≈ "hacen envíos a Mérida") y se queda con las palabras en común.
+    const shared = p => p.key.split(' ').filter(w => words.some(x => wordMatch(x, w)));
+    let found = null, best = 0;
+    for (const p of this.pending) {
+      const n = shared(p).length, sim = n / Math.max(words.length, p.key.split(' ').length);
+      if (sim > best && (p.key === key || (n >= 2 && sim >= 0.6))) { best = sim; found = p; }
+    }
+    if (found) {
+      found.key = shared(found).join(' ') || found.key;
+      found.count++; found.at = now;
+      if (!found.who.includes(who)) found.who = [...found.who, who].slice(-5);
+    } else {
+      this.pending.unshift({ id: newId(), key, q, count: 1, at: now, who: [who] });
+      if (this.pending.length > MAX_PENDING) {                     // se quedan las más preguntadas y recientes
+        this.pending.sort((a, b) => b.count - a.count || b.at - a.at);
+        this.pending = this.pending.slice(0, MAX_PENDING);
+      }
+    }
+    this.savePending();
+  }
+  pendingSorted() { return [...this.pending].sort((a, b) => b.count - a.count || b.at - a.at); }
+  dismissPending(id) { this.pending = this.pending.filter(p => p.id !== id); this.savePending(); }
+  clearPending() { this.pending = []; this.savePending(); }
+  // Al enseñar una respuesta, se quitan las pendientes que ya contesta.
+  purgePendingMatched(rule) {
+    const before = this.pending.length;
+    this.pending = this.pending.filter(p => !findRule([rule], p.q, []));
+    const n = before - this.pending.length;
+    if (n) this.savePending();
+    return n;
   }
 
   // ---- utilidades ----
@@ -269,7 +372,7 @@ class Session {
         if (u.connection === 'close') {
           const err = u.lastDisconnect?.error;
           const code = Number(err?.output?.statusCode ?? err?.statusCode ?? 0);
-          this.sock = null; this.qr = ''; this.connection = 'Desconectado';
+          this.sock = null; this.qr = ''; this.pairingCode = ''; this.connection = 'Desconectado';
           this.lastError = `${code || ''} ${err?.message || ''}`.trim();
           if (!this.stopped) this.log(`Conexión cerrada. Código: ${code || '?'} · ${err?.message || 'sin detalle'}`);
           if (this.stopped) return;
@@ -316,7 +419,10 @@ class Session {
   }
 
   async requestPairingCode(phone) {
-    if (!this.sock || this.connection !== 'Escanea el QR') throw new Error('Espera a que aparezca el QR y vuelve a intentar.');
+    // Si todavía no hay conexión en curso, la abre y espera a que WhatsApp esté listo (hasta ~25 s).
+    if (!this.sock && !this.connecting && !this.needsRelink) { this.stopped = false; this.retries = 0; this.connect(); }
+    for (let i = 0; i < 50 && this.connection !== 'Escanea el QR'; i++) await sleep(500);
+    if (!this.sock || this.connection !== 'Escanea el QR') throw new Error('WhatsApp no respondió a tiempo. Intenta de nuevo en un momento.');
     const code = String(await this.sock.requestPairingCode(digits(phone))).toUpperCase();
     this.pairingCode = code;
     return code;
@@ -617,6 +723,9 @@ class Session {
         const tw = topicWordsOf(rule);
         if (tw.length) this.topics.set(flKey, { words: tw, at: Date.now() });
         if (this.topics.size > 2000) { const cut = Date.now() - 10 * 60000; for (const [k, v] of this.topics) if (v.at < cut) this.topics.delete(k); }
+      } else {
+        // El conocimiento no tuvo respuesta: se guarda para enseñarla desde el panel.
+        try { this.notePending((m.key.participant || jid).split('@')[0], text); } catch (e) { console.error(`[${this.id}] Pendientes: ${e.message}`); }
       }
     }
     if (!reply && isPrivate && kind && !text) reply = c.autoReplyMedia || null;  // 2) foto/audio: solo en privado
