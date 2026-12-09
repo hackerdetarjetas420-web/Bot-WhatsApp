@@ -6,6 +6,7 @@ const { Session, DAY } = require('./session');
 const { initBinCache } = require('./bin');
 const { startTelegramBridge } = require('./telegram');
 const tgUser = require('./telegram-user');
+const users = require('./users');
 
 // Un error suelto de WhatsApp (p. ej. "Connection Closed") ya no tumba todo el servidor.
 process.on('unhandledRejection', e => console.error('[Multi Bot] Error no controlado:', e?.message || e));
@@ -23,16 +24,146 @@ fs.mkdirSync(SESS_DIR, { recursive: true });
 initBinCache(DATA_DIR);
 tgUser.init(DATA_DIR);
 
+users.init(DATA_DIR, PANEL_PASSWORD);
+
 const app = express();
+app.set('trust proxy', 1);   // Render pone un proxy delante: así req.ip es la IP real
 app.use(express.urlencoded({ extended: true, limit: '30mb' }));
 app.get('/healthz', (req, res) => res.send('ok'));
-app.use((req, res, next) => {
-  const h = req.headers.authorization || '';
-  const [u, ...rest] = Buffer.from(h.replace(/^Basic /, ''), 'base64').toString().split(':');
-  const a = Buffer.from(rest.join(':')), b = Buffer.from(PANEL_PASSWORD);
-  if (u === 'admin' && a.length === b.length && crypto.timingSafeEqual(a, b)) return next();
-  res.set('WWW-Authenticate', 'Basic realm="Multi Bot"').status(401).send('Acceso restringido');
+
+// ---- Login por pasos ----
+// 1) Pide solo el número.  2a) Si ya tiene cuenta: pide su contraseña.
+// 2b) Si es un número vendido sin activar: pide el código de activación y una contraseña nueva.
+const loginPage = (step = 'numero', { msg = '', phone = '' } = {}) => {
+  const head = `<input type="hidden" name="phone" value="${esc(phone)}">
+      <p>Número: <b>${esc(phone)}</b> · <a href="/login">cambiar</a></p>`;
+  const forms = {
+    numero: `<form method="post" action="/login"><input type="hidden" name="step" value="numero">
+      <label>Número</label><input name="phone" value="${esc(phone)}" inputmode="tel" autocomplete="username" autocapitalize="none" placeholder="998 123 4567" required autofocus>
+      <button>Continuar</button></form>`,
+    clave: `<form method="post" action="/login"><input type="hidden" name="step" value="clave">${head}
+      <label>Contraseña</label><input name="password" type="password" autocomplete="current-password" required autofocus>
+      <button>Entrar</button></form>`,
+    activar: `<form method="post" action="/login"><input type="hidden" name="step" value="activar">${head}
+      <p><small>Es la primera vez que entras con este número. Escribe el código de activación que te dimos y crea tu contraseña.</small></p>
+      <label>Código de activación</label><input name="code" autocapitalize="characters" autocomplete="one-time-code" placeholder="ABCD-2345" required autofocus>
+      <label>Contraseña nueva (mínimo 8 caracteres)</label><input name="password" type="password" minlength="8" autocomplete="new-password" required>
+      <label>Repite la contraseña</label><input name="password2" type="password" minlength="8" autocomplete="new-password" required>
+      <button>Activar y entrar</button></form>`
+  };
+  return page('Entrar · Multi Bot', `<div class="auth">
+  <h1>${BRAND}</h1>
+  <p class="tag">${step === 'activar' ? 'Activa tu número' : step === 'clave' ? 'Bienvenido de nuevo' : 'Entra con tu número'}</p>
+  <section>
+    ${msg ? `<p role="status">${esc(msg)}</p>` : ''}
+    ${forms[step] || forms.numero}
+  </section>
+  <p class="foot">¿Aún no tienes número? Pídeselo a tu proveedor.</p>
+  </div>`);
+};
+
+// ---- Activación con código (número de inventario vendido) ----
+// Códigos de 8 caracteres sin letras que se confundan (O/0, I/1, L).
+const CODE_ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const newCode = () => { const b = crypto.randomBytes(8); let c = ''; for (const x of b) c += CODE_ABC[x % CODE_ABC.length]; return c.slice(0, 4) + '-' + c.slice(4); };
+const codeKey = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const findActivation = (phone, code) => {
+  const p = users.phoneKey(phone), k = codeKey(code);
+  if (!p || k.length !== 8) return null;
+  return [...sessions.values()].find(s => inStock(s) && users.phoneKey(s.config.phone) === p &&
+    crypto.timingSafeEqual(Buffer.from(codeKey(s.config.activation.code).padEnd(8)), Buffer.from(k))) || null;
+};
+// Agregar otro número comprado a una cuenta que ya existe (cliente con sesión iniciada).
+const activarPage = ({ msg = '', phone = '', loggedAs = '' } = {}) => page('Activar otro número · Multi Bot', `
+  <h1>Activar otro número</h1><p>Se agregará a tu cuenta (<b>${esc(loggedAs)}</b>).</p>
+  <section style="max-width:420px">
+    ${msg ? `<p role="status">${esc(msg)}</p>` : ''}
+    <form method="post" action="/activar">
+      <label>Número que compraste</label><input name="phone" value="${esc(phone)}" inputmode="tel" placeholder="998 123 4567" required autofocus>
+      <label>Código de activación</label><input name="code" autocapitalize="characters" placeholder="ABCD-2345" required>
+      <button>Agregar a mi cuenta</button>
+    </form>
+    <p style="margin-top:14px"><a href="/">← Mis números</a></p>
+  </section>`);
+function activate(s, username, name) {
+  const a = s.config.activation;
+  a.usedAt = Date.now(); a.usedBy = username;
+  s.config.owner = username;
+  if (name) s.config.client = name;
+  s.config.expiresAt = a.days ? Date.now() + a.days * DAY : 0;
+  s.config.expiredNotified = false; s.config.active = true;
+  s.save();
+  s.log(`Número activado por ${username}${a.days ? ` · renta de ${a.days} días` : ''}.`);
+}
+app.get('/activar', (req, res) => {
+  const u = users.userFromRequest(req);
+  if (!u || u.role !== 'client') return res.redirect('/login');
+  res.send(activarPage({ loggedAs: users.displayName(u.username) }));
 });
+app.post('/activar', (req, res) => {
+  const u = users.userFromRequest(req);
+  if (!u || u.role !== 'client') return res.redirect('/login');
+  const ip = req.ip, phone = String(req.body.phone || '').trim().slice(0, 40);
+  const loggedAs = users.displayName(u.username);
+  if (users.tooManyAttempts(ip)) return res.status(429).send(activarPage({ msg: 'Demasiados intentos. Espera 15 minutos e inténtalo de nuevo.', phone, loggedAs }));
+  const s = findActivation(phone, req.body.code);
+  if (!s) { users.noteFailure(ip); return res.status(400).send(activarPage({ msg: 'El número o el código no son correctos, o ese código ya se usó.', phone, loggedAs })); }
+  users.clearFailures(ip);
+  activate(s, u.username, '');
+  res.redirect(`/s/${s.id}?bienvenida=1`);
+});
+app.get('/login', (req, res) => {
+  if (users.userFromRequest(req)) return res.redirect('/');
+  res.send(loginPage());
+});
+const stockByPhone = phone => { const p = users.phoneKey(phone); return p ? [...sessions.values()].find(s => inStock(s) && users.phoneKey(s.config.phone) === p) : null; };
+app.post('/login', (req, res) => {
+  const ip = req.ip, b = req.body;
+  const phone = String(b.phone || '').trim().slice(0, 40);
+  const send = (step, msg, code = 200) => res.status(code).send(loginPage(step, { msg, phone }));
+  if (users.tooManyAttempts(ip)) return send('numero', 'Demasiados intentos. Espera 15 minutos e inténtalo de nuevo.', 429);
+  if (!phone) return send('numero');
+  const hasAccount = phone.toLowerCase() === 'admin' || users.exists(phone);
+
+  if (b.step === 'clave') {
+    const user = users.checkLogin(phone, b.password || '');
+    if (!user) { users.noteFailure(ip); return send('clave', 'Contraseña incorrecta.', 401); }
+    users.clearFailures(ip);
+    users.setSessionCookie(req, res, user.username);
+    return res.redirect('/');
+  }
+
+  if (b.step === 'activar') {
+    if (hasAccount) return send('clave', 'Este número ya tiene cuenta. Entra con tu contraseña.');
+    const s = findActivation(phone, b.code);
+    if (!s) { users.noteFailure(ip); return send(stockByPhone(phone) ? 'activar' : 'numero', 'El código de activación no es correcto.', 400); }
+    if (String(b.password || '') !== String(b.password2 || '')) return send('activar', 'Las contraseñas no coinciden.');
+    const username = users.phoneKey(s.config.phone);
+    const r = users.create(username, b.password, '');
+    if (r.error) return send('activar', r.error);
+    users.clearFailures(ip);
+    activate(s, username, '');
+    users.setSessionCookie(req, res, username);
+    return res.redirect(`/s/${s.id}?bienvenida=1`);
+  }
+
+  // Paso 1: ¿qué hay con este número?
+  if (hasAccount) return send('clave');
+  if (stockByPhone(phone)) return send('activar');
+  users.noteFailure(ip);   // evita que alguien pruebe números al azar sin límite
+  return send('numero', 'Ese número no está registrado. Revisa que esté bien escrito o contacta a tu proveedor.', 404);
+});
+app.post('/logout', (req, res) => { users.clearSessionCookie(res); res.redirect('/login'); });
+
+// Todo lo demás requiere sesión iniciada.
+app.use((req, res, next) => {
+  const user = users.userFromRequest(req);
+  if (!user) return req.method === 'GET' ? res.redirect('/login') : res.status(401).send('Tu sesión expiró. <a href="/login">Entra de nuevo</a>.');
+  req.user = user;
+  req.isAdmin = user.role === 'admin';
+  next();
+});
+const adminOnly = (req, res, next) => req.isAdmin ? next() : res.status(403).send('Solo el administrador puede hacer esto.');
 
 // ---- Importar el bot anterior (un solo número) si existe y aún no hay números ----
 (function migrateLegacy() {
@@ -65,7 +196,9 @@ for (const id of fs.readdirSync(SESS_DIR)) {
   catch (e) { console.error(`[Multi Bot] No se pudo cargar el número ${id}: ${e.message}`); }
 }
 // Arranca las conexiones de una en una para no saturar al iniciar.
-(async () => { for (const s of sessions.values()) { s.connect(); await new Promise(r => setTimeout(r, 2500)); } })();
+// Los números en inventario (sin activar) no se conectan: todavía no tienen WhatsApp.
+const inStock = s => Boolean(s.config.activation && !s.config.activation.usedAt);
+(async () => { for (const s of sessions.values()) { if (inStock(s)) continue; s.connect(); await new Promise(r => setTimeout(r, 2500)); } })();
 
 // Puente de Telegram → WhatsApp: reenvía a los números que lo tengan activado.
 startTelegramBridge(async ({ text }) => {
@@ -89,7 +222,23 @@ const fmtDate = ms => ms ? new Date(ms).toLocaleDateString('es-MX', { timeZone: 
 const toInputDate = ms => ms ? new Date(ms - 5 * 3600 * 1000).toISOString().slice(0, 10) : '';
 // Fecha "AAAA-MM-DD" → fin de ese día en hora de Cancún (UTC-5)
 const fromInputDate = v => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v || ''); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], 23, 59, 59) + 5 * 3600 * 1000 : 0; };
-const get = (req, res) => { const s = sessions.get(req.params.id); if (!s) res.status(404).send('No existe ese número.'); return s; };
+// Números de 10 dígitos con espacios (998 123 4567); los de WhatsApp con lada, con +.
+const showPhone = v => /^\d{10}$/.test(String(v)) ? `${String(v).slice(0, 3)} ${String(v).slice(3, 6)} ${String(v).slice(6)}` : /^\d{11,15}$/.test(String(v)) ? '+' + v : String(v);
+// Cada cliente solo ve los números que el admin le asignó (config.owner). El admin ve todos.
+const canSee = (req, s) => req.isAdmin || (!!s.config.owner && s.config.owner === req.user.username);
+const visibleSessions = req => [...sessions.values()].filter(s => canSee(req, s));
+const get = (req, res) => {
+  const s = sessions.get(req.params.id);
+  if (!s || !canSee(req, s)) { res.status(404).send('No existe ese número.'); return null; }
+  return s;
+};
+const ownerOptions = selected => `<option value="">— Solo yo (admin) —</option>` + users.list().map(u =>
+  `<option value="${esc(u.username)}" ${selected === u.username ? 'selected' : ''}>${esc(u.name ? u.name + ' (' + u.username + ')' : u.username)}${u.active ? '' : ' · desactivado'}</option>`).join('');
+const selectStyle = '';
+const topBar = req => `<div class="row" style="justify-content:flex-end;gap:14px;font-size:13px">
+  <small>Sesión: <b>${esc(req.isAdmin ? 'admin' : showPhone(users.displayName(req.user.username)))}</b></small>
+  ${req.isAdmin ? '<a href="/inventario">Inventario</a><a href="/usuarios">Usuarios</a>' : '<a href="/activar">Activar otro número</a>'}<a href="/cuenta">Mi contraseña</a>
+  <form method="post" action="/logout" class="inline"><button class="ghost" style="padding:6px 12px">Salir</button></form></div>`;
 
 function rentalBadge(s) {
   if (!s.config.active) return '<span class="badge off">Pausado</span>';
@@ -105,64 +254,90 @@ function connBadge(s) {
 }
 
 const CSS = `
-:root{color-scheme:dark;--bg:#080808;--gold:#E3B04B;--gold-light:#F5D58A;--text:#F5F1E8;--muted:#AAA39A;--line:rgba(227,176,75,.22);}
+:root{color-scheme:dark;--bg:#050505;--gold:#E5141F;--gold-light:#FF2E3A;--red:#E5141F;--red-hi:#FF2E3A;--red-dark:#8A0A12;--text:#F4F4F5;--muted:#A3A3A8;--line:rgba(255,40,52,.42);--glow:0 0 16px rgba(255,20,35,.22);}
 *{box-sizing:border-box}
 html{min-height:100%;background:var(--bg)}
-body{font:15px/1.6 Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;background:radial-gradient(ellipse at 50% -18%,rgba(227,176,75,.14),transparent 48%),radial-gradient(ellipse at 100% 40%,rgba(227,176,75,.045),transparent 35%),var(--bg);color:var(--text);max-width:980px;margin:0 auto;padding:34px 20px 60px;}
-a{color:var(--gold-light);text-decoration:none}
-h1{color:var(--gold-light);font-size:clamp(25px,4vw,36px);font-weight:800;letter-spacing:.045em;margin:0 0 8px;padding:8px 0 10px;text-shadow:0 0 24px rgba(227,176,75,.2);}
-h2{font-size:18px;line-height:1.35;color:var(--gold-light);font-weight:750;margin:0 0 15px;}
+body{font:15px/1.6 Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;background:transparent;color:var(--text);max-width:980px;margin:0 auto;padding:max(34px,calc(env(safe-area-inset-top) + 22px)) 20px max(60px,calc(env(safe-area-inset-bottom) + 30px));position:relative;}
+/* Fondo: negro con rayas diagonales rojas y brillo (fijo, también en iPhone) */
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:
+  linear-gradient(135deg,transparent 0 58%,rgba(255,25,40,.0) 58%,rgba(255,25,40,.55) 59.2%,rgba(255,25,40,0) 61% 100%),
+  linear-gradient(135deg,transparent 0 66%,rgba(255,25,40,.28) 67%,transparent 69.5% 100%),
+  linear-gradient(135deg,transparent 0 22%,rgba(255,25,40,.18) 23%,transparent 25.5% 100%),
+  linear-gradient(135deg,transparent 0 30%,rgba(255,25,40,.32) 31%,transparent 32.6% 100%),
+  radial-gradient(ellipse at 100% 0%,rgba(255,20,35,.20),transparent 45%),
+  radial-gradient(ellipse at 0% 100%,rgba(255,20,35,.16),transparent 45%),
+  #050505;}
+a{color:var(--red-hi);text-decoration:none}
+h1{color:#fff;font-size:clamp(26px,4.4vw,38px);font-weight:800;letter-spacing:.03em;line-height:1.15;margin:0 0 8px;padding:8px 0 6px;text-shadow:0 0 22px rgba(255,255,255,.12);}
+h1 .red{color:var(--red-hi);text-shadow:0 0 18px rgba(255,30,45,.55)}
+h2{font-size:18px;line-height:1.35;color:var(--red-hi);font-weight:750;margin:0 0 15px;text-shadow:0 0 14px rgba(255,30,45,.35)}
 body>p{color:var(--muted);margin:6px 0 16px;}
-section{background:linear-gradient(145deg,rgba(25,25,25,.98),rgba(13,13,13,.98));border:1px solid var(--line);padding:22px;border-radius:18px;margin:16px 0;box-shadow:0 12px 35px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.025);}
-section>p{color:#C8C0B4}
-label{display:block;color:#E8DDC8;font-size:13px;font-weight:650;margin:12px 0 5px;}
-input,textarea{width:100%;padding:12px 14px;margin:7px 0 14px;background:#090909;color:var(--text);border:1px solid #39332A;border-radius:11px;font:inherit;outline:none;transition:border-color .2s,box-shadow .2s;}
-input:focus,textarea:focus{border-color:var(--gold);box-shadow:0 0 0 3px rgba(227,176,75,.12);background:#0D0C0A;}
-input[type=checkbox]{width:auto;accent-color:var(--gold);margin:0 8px 0 0}
+section{background:linear-gradient(150deg,rgba(26,8,10,.92),rgba(10,10,10,.94));border:1px solid var(--line);padding:22px;border-radius:18px;margin:16px 0;box-shadow:var(--glow),inset 0 0 22px rgba(255,20,35,.06);backdrop-filter:blur(2px);}
+section>p{color:#CFCFD3}
+label{display:block;color:#EDEDEF;font-size:13px;font-weight:650;margin:12px 0 5px;}
+input,textarea,select{width:100%;padding:12px 14px;margin:7px 0 14px;background:#0A0A0A;color:var(--text);border:1px solid rgba(255,40,52,.55);border-radius:11px;font:inherit;outline:none;transition:border-color .2s,box-shadow .2s;}
+input:focus,textarea:focus,select:focus{border-color:var(--red-hi);box-shadow:0 0 0 3px rgba(255,30,45,.18),0 0 14px rgba(255,30,45,.25);background:#0E0708;}
+input::placeholder,textarea::placeholder{color:#6E6E73}
+input[type=checkbox]{width:auto;accent-color:var(--red);margin:0 8px 0 0}
 input[type=file]{padding:10px;color:var(--muted)}
 textarea{resize:vertical;min-height:90px}
-button{background:linear-gradient(135deg,var(--gold-light),var(--gold) 65%,#C58A2B);color:#171109;border:1px solid rgba(255,230,170,.5);padding:12px 19px;border-radius:11px;font-family:inherit;font-size:13px;font-weight:750;letter-spacing:.025em;cursor:pointer;box-shadow:0 5px 18px rgba(227,176,75,.13);}
+button{background:linear-gradient(180deg,#FF3540,#D10A16 60%,#A3060F);color:#140204;border:1px solid rgba(255,90,100,.7);padding:12px 19px;border-radius:11px;font-family:inherit;font-size:14px;font-weight:800;letter-spacing:.02em;cursor:pointer;box-shadow:0 0 18px rgba(255,20,35,.45),inset 0 1px 0 rgba(255,255,255,.25);}
+button:active{transform:translateY(1px)}
 button:disabled{opacity:.42;cursor:not-allowed;box-shadow:none}
-button.ghost{background:transparent;color:var(--gold-light);border-color:var(--line);box-shadow:none}
-button.danger{background:#ff5c5c;border-color:#ff8a8a;color:#1a0505}
-button.warnb{background:#ffb84d;border-color:#ffd08a}
+button.ghost{background:rgba(20,4,6,.6);color:var(--red-hi);border-color:var(--line);box-shadow:var(--glow)}
+button.danger{background:#120203;color:#FF5A63;border:1px solid #FF2E3A;box-shadow:0 0 12px rgba(255,20,35,.3)}
+button.warnb{background:rgba(20,4,6,.6);color:#fff;border:1px solid var(--red-hi);box-shadow:var(--glow)}
 form{margin:0}.inline{display:inline-block;margin:4px 6px 4px 0}
 small{color:var(--muted)}
+hr{border:0;border-top:1px solid var(--line)}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .row>input{flex:1;min-width:120px}
-.badge{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;border:1px solid}
-.badge.ok{color:#7be3a0;border-color:rgba(123,227,160,.4);background:rgba(123,227,160,.08)}
-.badge.warn{color:#ffd08a;border-color:rgba(255,208,138,.4);background:rgba(255,208,138,.08)}
-.badge.bad{color:#ff8a8a;border-color:rgba(255,138,138,.4);background:rgba(255,138,138,.08)}
-.badge.off{color:var(--muted);border-color:#3a352d}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:14px 0}
-.stat{background:rgba(255,255,255,.025);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
-.stat b{display:block;font-size:24px;color:var(--gold-light)}
+.badge{display:inline-block;padding:3px 12px;border-radius:999px;font-size:12px;font-weight:700;border:1px solid}
+.badge.ok{color:var(--red-hi);border-color:var(--red-hi);background:rgba(255,30,45,.06)}
+.badge.warn{color:#fff;border-color:#FF5A63;background:linear-gradient(180deg,#F0202C,#B00710);box-shadow:0 0 12px rgba(255,20,35,.45)}
+.badge.bad{color:#fff;border-color:#FF8A90;background:#7A0610;box-shadow:0 0 10px rgba(255,20,35,.35)}
+.badge.off{color:var(--muted);border-color:#3A3A3E}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:14px 0}
+.stat{background:linear-gradient(150deg,rgba(28,8,10,.9),rgba(10,10,10,.92));border:1px solid var(--line);border-radius:16px;padding:14px 16px;box-shadow:var(--glow)}
+.stat b{display:block;font-size:28px;color:#fff;line-height:1.3}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
-.card{display:block;background:rgba(255,255,255,.025);border:1px solid rgba(227,176,75,.16);border-radius:14px;padding:14px;color:var(--text)}
-.card h3{margin:0 0 4px;font-size:16px;color:var(--gold-light)}
-.card p{margin:4px 0;color:#C8C0B4;font-size:13px}
+.card{display:block;background:rgba(10,10,10,.75);border:1px solid rgba(255,40,52,.3);border-radius:14px;padding:14px;color:var(--text)}
+.card h3{margin:0 0 4px;font-size:17px;color:#fff}
+.card p{margin:4px 0;color:#CFCFD3;font-size:13px}
 .grps{margin:8px 0 16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;}
-.grp{display:flex;align-items:center;gap:10px;padding:11px 13px;background:rgba(255,255,255,.025);border:1px solid rgba(227,176,75,.13);border-radius:10px;color:#E8E0D2;margin:0;font-weight:500}
+.grp{display:flex;align-items:center;gap:10px;padding:11px 13px;background:rgba(10,10,10,.7);border:1px solid rgba(255,40,52,.3);border-radius:10px;color:#E8E8EA;margin:0;font-weight:500}
 .chk{display:flex;align-items:center;font-weight:500}
-.log{white-space:pre-wrap;font-size:12px;line-height:1.7;color:#D6CDBE;background:#090909;border:1px solid #30291F;border-radius:12px;padding:14px;max-height:280px;overflow:auto;}
-p[role=status]{padding:10px 12px;background:rgba(227,176,75,.07);border:1px solid var(--line);border-radius:10px;}
-@media(max-width:600px){body{padding:22px 13px 40px;font-size:14px;}h1{font-size:25px}section{padding:17px;border-radius:15px;margin:12px 0;}h2{font-size:17px}.grps,.cards{grid-template-columns:1fr}}`;
+.log{white-space:pre-wrap;font-size:12px;line-height:1.7;color:#D6D6DA;background:#080808;border:1px solid rgba(255,40,52,.3);border-radius:12px;padding:14px;max-height:280px;overflow:auto;}
+p[role=status]{padding:10px 12px;background:rgba(255,30,45,.08);border:1px solid var(--line);border-radius:10px;}
+summary::marker{color:var(--red-hi)}
+.auth{min-height:calc(100svh - 120px);display:flex;flex-direction:column;justify-content:center;max-width:440px;margin:0 auto;padding:10px 0 30px}
+.auth section{margin:22px 0 0}
+.auth .tag{color:var(--muted);margin:2px 0 0;font-size:15px}
+.auth .foot{color:#6E6E73;font-size:12px;text-align:center;margin-top:26px}
+@media(max-width:600px){body{padding:max(30px,calc(env(safe-area-inset-top) + 18px)) 13px max(40px,calc(env(safe-area-inset-bottom) + 24px));font-size:14px;}h1{font-size:27px}section{padding:17px;border-radius:15px;margin:12px 0;}h2{font-size:17px}.grps,.cards{grid-template-columns:1fr}}`;
 
-const page = (title, body, refresh = 0) => `<!doctype html><html lang="es"><meta name="viewport" content="width=device-width,initial-scale=1">${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<title>${esc(title)}</title><style>${CSS}</style>${body}</html>`;
+const BRAND = 'ABSOLUTE DATA <span class="red">· Multi Bot</span>';
+const page = (title, body, refresh = 0) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<title>${esc(title)}</title><style>${CSS}</style>${body}</html>`;
 
 // ---- Panel principal ----
 app.get('/', (req, res) => {
-  const list = [...sessions.values()].sort((a, b) => (a.config.expiresAt || Infinity) - (b.config.expiresAt || Infinity));
+  const stock = [...sessions.values()].filter(inStock).length;
+  const list = visibleSessions(req).filter(s => !inStock(s)).sort((a, b) => (a.config.expiresAt || Infinity) - (b.config.expiresAt || Infinity));
   const connected = list.filter(s => s.isConnected).length;
   const soon = list.filter(s => s.config.active && s.daysLeft !== null && s.daysLeft > 0 && s.daysLeft <= 3).length;
   const expired = list.filter(s => s.expired).length;
   const cards = list.map(s => `<a class="card" href="/s/${s.id}">
       <h3>${esc(s.label)}</h3>
-      <p>${s.config.client ? 'Cliente: ' + esc(s.config.client) : '<small>Sin cliente</small>'}${s.config.phone ? ' · +' + esc(s.config.phone) : ''}</p>
+      <p>${s.config.client ? 'Cliente: ' + esc(s.config.client) : '<small>Sin cliente</small>'}${s.config.phone ? ' · ' + esc(showPhone(s.config.phone)) : ''}</p>
+      ${req.isAdmin ? `<p><small>Usuario: ${s.config.owner ? esc(s.config.owner) + (users.exists(s.config.owner) ? '' : ' (ya no existe)') : 'solo admin'}</small></p>` : ''}
       <p>${connBadge(s)} ${rentalBadge(s)}</p>
       <p><small>Vence: ${fmtDate(s.config.expiresAt)} · ${s.config.groupJids.length} grupo(s)</small></p>
-    </a>`).join('') || '<p>Todavía no tienes números. Agrega el primero abajo.</p>';
+      ${s.pending.length ? `<p><span class="badge warn">❓ ${s.pending.length} sin respuesta</span></p>` : ''}
+    </a>`).join('') || (req.isAdmin ? '<p>Todavía no tienes números. Agrega el primero abajo.</p>' : '<p>Todavía no tienes números asignados. Pídele al administrador que te asigne uno.</p>');
+  if (!req.isAdmin) return res.send(page('Multi Bot', `${topBar(req)}
+  <h1>${BRAND}</h1><p>Tus números de WhatsApp.</p>
+  <div class="stats"><div class="stat"><b>${list.length}</b>Números</div><div class="stat"><b>${connected}</b>Conectados</div><div class="stat"><b>${soon}</b>Por vencer (≤3 días)</div><div class="stat"><b>${expired}</b>Vencidos</div></div>
+  <section><h2>Mis números</h2><div class="cards">${cards}</div></section>`));
   const tgMsg = req.query.tg ? `<p class="note">${esc(String(req.query.tg))}</p>` : '';
   const tgReady = tgUser.ready();
   const tgBox = `<section><h2>Puente de Telegram (cuenta de usuario)</h2>
@@ -182,14 +357,15 @@ app.get('/', (req, res) => {
          </form>`}
     <p><small>Esto conecta UNA cuenta de Telegram que el bot usa para consultar a tu bot de Telegram. Luego, en cada número, activa el puente y pon el bot destino.</small></p>
   </section>`;
-  res.send(page('Multi Bot', `
-  <h1>ABSOLUTE DATA · Multi Bot</h1><p>Todos tus números de WhatsApp en un solo panel.</p>
-  <div class="stats"><div class="stat"><b>${list.length}</b>Números</div><div class="stat"><b>${connected}</b>Conectados</div><div class="stat"><b>${soon}</b>Por vencer (≤3 días)</div><div class="stat"><b>${expired}</b>Vencidos</div></div>
+  res.send(page('Multi Bot', `${topBar(req)}
+  <h1>${BRAND}</h1><p>Todos tus números de WhatsApp en un solo panel.</p>
+  <div class="stats"><div class="stat"><b>${list.length}</b>Números</div><div class="stat"><b>${connected}</b>Conectados</div><div class="stat"><b>${soon}</b>Por vencer (≤3 días)</div><div class="stat"><b>${expired}</b>Vencidos</div><a class="stat" href="/inventario" style="color:inherit"><b>${stock}</b>En inventario</a></div>
   <section><h2>Mis números</h2><div class="cards">${cards}</div></section>
-  <section><h2>Agregar número</h2>
+  <section><h2>Agregar número</h2><p><small>Para vender eSIMs con código de acceso usa <a href="/inventario">Inventario</a>.</small></p>
     <form method="post" action="/sessions">
       <label>Nombre (para identificarlo)</label><input name="name" placeholder="Ej. eSIM 01" required>
       <label>Cliente que lo renta</label><input name="client" placeholder="Ej. Juan Pérez">
+      <label>Usuario que lo puede ver y configurar</label><select name="owner" style="${selectStyle}">${ownerOptions('')}</select>
       <label>Días de renta (0 = sin vencimiento)</label><input name="days" type="number" min="0" value="30">
       <label>Notas</label><input name="notes" placeholder="Precio, teléfono del cliente, etc.">
       <button>Crear y mostrar QR</button>
@@ -199,7 +375,9 @@ app.get('/', (req, res) => {
   ${tgBox}`));
 });
 
-app.post('/sessions', (req, res) => {
+const cleanOwner = v => { const u = String(v || '').trim().toLowerCase(); return users.exists(u) ? u : ''; };
+
+app.post('/sessions', adminOnly, (req, res) => {
   const id = crypto.randomBytes(4).toString('hex');
   const dir = path.join(SESS_DIR, id);
   fs.mkdirSync(dir, { recursive: true });
@@ -209,6 +387,7 @@ app.post('/sessions', (req, res) => {
     name: String(req.body.name || '').trim().slice(0, 40) || 'Número ' + (sessions.size + 1),
     client: String(req.body.client || '').trim().slice(0, 60),
     notes: String(req.body.notes || '').trim().slice(0, 300),
+    owner: cleanOwner(req.body.owner),
     createdAt: Date.now(), expiresAt: days ? Date.now() + days * DAY : 0, active: true
   });
   s.save();
@@ -222,43 +401,72 @@ app.post('/sessions', (req, res) => {
 app.get('/s/:id', (req, res) => {
   const s = get(req, res); if (!s) return;
   const c = s.config, b = s.broadcast;
-  const waiting = ['Escanea el QR', 'Conectando'].includes(s.connection) && !s.pairingCode;
+  const waiting = !s.isConnected && (Boolean(s.pairingCode) || (req.query.modo === 'qr' && ['Escanea el QR', 'Conectando'].includes(s.connection)));
+  // Vincular: primero con código (sirve en el mismo celular que tiene WhatsApp); abajo, la opción del QR.
+  const modoQr = req.query.modo === 'qr';
+  const linePhone = users.phoneKey(c.phone || c.activation?.phone || '');
+  const pairPhone = linePhone.length === 10 ? '52' + linePhone : linePhone;
+  const pairForm = (label) => `<form method="post" action="/s/${s.id}/pairing">
+      <label>Número de WhatsApp a vincular (con lada de país, sin +)</label>
+      <input name="phone" inputmode="numeric" value="${esc(pairPhone)}" placeholder="52998..." required>
+      <button>${label}</button></form>`;
   const conn = s.isConnected
     ? `<p>✅ Conectado${c.phone ? ' como <b>+' + esc(c.phone) + '</b>' : ''}.</p>`
-    : s.qr
-      ? `<img style="width:230px;max-width:100%;background:#fff;padding:8px;border-radius:12px" src="${s.qr}"><p><small>WhatsApp → Dispositivos vinculados → Vincular dispositivo. La página se actualiza sola.</small></p>
-         <form method="post" action="/s/${s.id}/pairing"><label>O vincula con código (número con código de país, sin +)</label><div class="row"><input name="phone" inputmode="numeric" placeholder="5299..." required><button>Generar código</button></div></form>
-         ${s.pairingCode ? `<p role="status">Código de vinculación: <strong style="font-size:1.5em;letter-spacing:.2em">${esc(s.pairingCode)}</strong><br><small>WhatsApp → Dispositivos vinculados → Vincular con número de teléfono.</small></p>` : ''}`
-      : `<p>Estado: <b>${esc(s.connection)}</b>${s.lastError ? ` · <small>${esc(s.lastError)}</small>` : ''}</p>
-         ${s.needsRelink ? '' : `<form method="post" action="/s/${s.id}/connect" class="inline"><button>Generar QR / Reconectar</button></form>`}`;
+    : s.needsRelink
+      ? `<p>Estado: <b>${esc(s.connection)}</b>${s.lastError ? ` · <small>${esc(s.lastError)}</small>` : ''}</p><p><small>Usa el botón de abajo para vincular de nuevo.</small></p>`
+      : `${s.pairingCode
+          ? `<p>Tu código de vinculación:</p>
+             <p style="font-size:34px;font-weight:800;letter-spacing:.18em;color:var(--gold-light);margin:6px 0 10px">${esc(s.pairingCode)}</p>
+             <ol style="color:#C8C0B4;padding-left:20px;margin:0 0 12px">
+               <li>Abre <b>WhatsApp</b> en el número que vas a vincular.</li>
+               <li>Ve a <b>Dispositivos vinculados</b> → <b>Vincular un dispositivo</b>.</li>
+               <li>Toca <b>“Vincular con el número de teléfono”</b> y escribe este código.</li>
+             </ol>
+             <p><small>Esta página se actualiza sola cuando quede conectado.</small></p>
+             <details><summary style="cursor:pointer;color:var(--gold-light)">Generar otro código</summary>${pairForm('Generar otro código')}</details>`
+          : `<p>Vincula tu WhatsApp con un código, sin escanear nada. Funciona aunque tengas este panel en el mismo celular.</p>
+             ${pairForm('Obtener código de vinculación')}`}
+         <hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
+         ${modoQr && s.qr
+           ? `<p><b>Vincular con QR</b></p><img style="width:230px;max-width:100%;background:#fff;padding:8px;border-radius:12px" src="${s.qr}">
+              <p><small>Desde otro celular o computadora: WhatsApp → Dispositivos vinculados → Vincular un dispositivo, y escanea. La página se actualiza sola.</small></p>`
+           : modoQr && ['Conectando', 'Escanea el QR'].includes(s.connection)
+             ? '<p><small>Preparando el QR… la página se actualiza sola.</small></p>'
+             : `<form method="post" action="/s/${s.id}/connect"><input type="hidden" name="modo" value="qr"><button class="ghost">Vincular con QR</button></form>
+                ${['Escanea el QR', 'Conectando', 'Desconectado'].includes(s.connection) && !s.lastError ? '' : `<p><small>Estado: ${esc(s.connection)}${s.lastError ? ' · ' + esc(s.lastError) : ''}</small></p>`}`}`;
   const known = new Set(s.groupList.map(g => g.id));
   const groups = [...s.groupList.map(g => ({ id: g.id, name: g.subject })), ...c.groupJids.filter(id => !known.has(id)).map(id => ({ id, name: id + ' (no disponible ahora)' }))]
     .map(g => `<label class="grp"><input type="checkbox" name="groupJids" value="${esc(g.id)}" ${s.isManagedGroup(g.id) ? 'checked' : ''}> ${esc(g.name)}</label>`).join('') || '<p><small>No hay grupos cargados. Conecta el número y agrégalo a tus grupos.</small></p>';
   const bStatus = { idle: 'Sin envío', running: 'Enviando…', paused: 'En pausa', done: 'Terminado', cancelled: 'Cancelado' }[b.status] || b.status;
   const bActive = ['running', 'paused'].includes(b.status);
-  res.send(page(s.label, `
-  <p><a href="/">← Todos los números</a></p>
+  const A = req.isAdmin;
+  res.send(page(s.label, `${topBar(req)}
+  <p><a href="/">← ${A ? 'Todos los números' : 'Mis números'}</a></p>
   <h1>${esc(s.label)}</h1>
   <p>${connBadge(s)} ${rentalBadge(s)} ${c.client ? '· ' + esc(c.client) : ''}</p>
+  ${req.query.bienvenida ? `<p role="status">🎉 ¡Listo! Tu número quedó activado${c.expiresAt ? ' hasta el <b>' + fmtDate(c.expiresAt) + '</b>' : ''}. Abre WhatsApp en tu eSIM y vincúlalo abajo en <b>Conexión</b> con el QR o con el código de vinculación.</p>` : ''}
+  ${inStock(s) ? `<p role="status">📦 En inventario: código <b>${esc(c.activation.code)}</b>. Se conecta cuando el cliente lo active.</p>` : ''}
   ${!s.rentalOk ? `<p role="status">⏸️ Este número está ${c.active ? 'vencido' : 'pausado'}: no envía avisos, no modera y no manda mensajes a contactos. Sigue conectado para que al renovar funcione al instante.</p>` : ''}
 
   <section><h2>Renta</h2>
     <p>Vence: <b>${fmtDate(c.expiresAt)}</b>${s.daysLeft !== null ? ` (${s.daysLeft > 0 ? 'faltan ' + s.daysLeft + ' días' : 'vencido'})` : ''}</p>
+    ${!A ? '<p><small>Para renovar o pausar este número, contacta al administrador.</small></p>' : `
     <form method="post" action="/s/${s.id}/extend" class="inline"><input type="hidden" name="days" value="30"><button>+30 días</button></form>
     <form method="post" action="/s/${s.id}/extend" class="inline"><input type="hidden" name="days" value="7"><button class="ghost">+7 días</button></form>
     <form method="post" action="/s/${s.id}/toggle" class="inline"><button class="ghost">${c.active ? 'Pausar número' : 'Reactivar número'}</button></form>
     <form method="post" action="/s/${s.id}/rental">
       <label>Nombre</label><input name="name" value="${esc(c.name)}">
       <label>Cliente</label><input name="client" value="${esc(c.client)}">
+      <label>Usuario que lo puede ver y configurar</label><select name="owner" style="${selectStyle}">${ownerOptions(c.owner || '')}</select>
       <label>Fecha de vencimiento (vacío = sin vencimiento)</label><input name="expiresAt" type="date" value="${toInputDate(c.expiresAt)}">
       <label>Notas</label><textarea name="notes" rows="2">${esc(c.notes)}</textarea>
       <button>Guardar renta</button>
-    </form>
+    </form>`}
   </section>
 
   <section><h2>Conexión</h2>${conn}
-    <form method="post" action="/s/${s.id}/reset" onsubmit="return confirm('¿Desvincular este número y conectar otro? Se conservan grupos, reglas y la renta.')" style="margin-top:12px"><button class="warnb">Desvincular y conectar otro número</button></form>
-    <p><small>Úsalo si banean el número o cambias de eSIM. Luego agrega el número nuevo a los grupos y hazlo administrador.</small></p>
+    ${s.isConnected || s.needsRelink || s.registered ? `    <form method="post" action="/s/${s.id}/reset" onsubmit="return confirm('¿Desvincular este número y conectar otro? Se conservan grupos, reglas y la renta.')" style="margin-top:12px"><button class="warnb">Desvincular y conectar otro número</button></form>
+    <p><small>Úsalo si banean el número o cambias de eSIM. Luego agrega el número nuevo a los grupos y hazlo administrador.</small></p>` : ''}
   </section>
 
   <form method="post" action="/s/${s.id}/save">
@@ -267,15 +475,15 @@ app.get('/s/:id', (req, res) => {
     <label>Intervalo de avisos (minutos)</label><input name="intervalMinutes" type="number" min="1" value="${c.intervalMinutes}">
     <label>Mensaje automático</label><textarea name="scheduledMessage" rows="3">${esc(c.scheduledMessage)}</textarea>
   </section>
-  <section><h2>Puente de Telegram</h2>
+  ${A ? `<section><h2>Puente de Telegram</h2>
     <p><small>Reenvía a un grupo de WhatsApp los mensajes que llegan a tu canal de Telegram.</small></p>
     <label>Grupo de WhatsApp donde se reenvían</label>
-    <select name="telegramGroupJid" style="width:100%;padding:12px 14px;margin:7px 0 14px;background:#090909;color:var(--text);border:1px solid #39332A;border-radius:11px;font:inherit;">
+    <select name="telegramGroupJid" style="${selectStyle}">
       <option value="">— Ninguno —</option>
       ${s.groupList.map(g => `<option value="${esc(g.id)}" ${c.telegramGroupJid === g.id ? 'selected' : ''}>${esc(g.subject)}</option>`).join('')}
     </select>
     <label class="chk"><input type="checkbox" name="telegramBridgeEnabled" ${c.telegramBridgeEnabled ? 'checked' : ''}> Reenviar los mensajes de Telegram a ese grupo</label>
-  </section>
+  </section>` : ''}
   <section><h2>Respuestas automáticas</h2>
     <p><small>El bot responde solo a los clientes que te escriben al privado de este número.</small></p>
     <label class="chk"><input type="checkbox" name="autoReplyEnabled" ${c.autoReplyEnabled ? 'checked' : ''}> Activar respuestas automáticas</label>
@@ -290,11 +498,10 @@ app.get('/s/:id', (req, res) => {
     <textarea name="autoReplyFallback" rows="2">${esc(c.autoReplyFallback || '')}</textarea>
     <label>Respuesta cuando mandan una foto, audio o archivo</label>
     <textarea name="autoReplyMedia" rows="2">${esc(c.autoReplyMedia)}</textarea>
-    <label>Respuestas por palabra clave (una por línea: <b>palabra = respuesta</b>)</label>
-    <textarea name="autoReplyRules" rows="4" placeholder="precio = Nuestros planes empiezan en $150 al mes.&#10;horario = Atendemos de 9am a 6pm.">${esc((c.autoReplyRules || []).map(r => r.match + ' = ' + r.reply).join('\n'))}</textarea>
+    <p role="status">📚 <b>${(c.autoReplyRules || []).length}</b> respuesta(s) propias${s.pending.length ? ` · ❓ <b>${s.pending.length}</b> pregunta(s) sin respuesta` : ''} — <a href="/s/${s.id}/conocimiento">Editar conocimiento →</a></p>
     <label>No repetir la bienvenida al mismo contacto (minutos)</label>
     <input name="autoReplyCooldownMin" type="number" min="0" value="${c.autoReplyCooldownMin}">
-    <label>Archivo de conocimiento propio (opcional) — aísla la info de este número</label>
+    ${A ? `<label>Archivo de conocimiento propio (opcional) — aísla la info de este número</label>
     <input name="knowledgeFile" value="${esc(c.knowledgeFile || '')}" placeholder="ej. kb-dental.txt (vacío = conocimiento general)">
     <hr>
     <label><input type="checkbox" name="tgBridgeEnabled" ${c.tgBridgeEnabled ? 'checked' : ''}> Puente de Telegram: mandar el mensaje a un bot de Telegram y responder con lo que conteste</label>
@@ -306,7 +513,7 @@ app.get('/s/:id', (req, res) => {
     <input name="tgDoneText" value="${esc(c.tgDoneText || '')}" placeholder="vacío = detectar solo">
     <label>Palabras de espera del bot (opcional, separadas por coma; vacío = las de siempre)</label>
     <input name="tgWaitWords" value="${esc(c.tgWaitWords || '')}" placeholder="procesando, iniciando, consultando">
-    <p><small>Requiere haber iniciado sesión de Telegram en la página principal.</small></p>
+    <p><small>Requiere haber iniciado sesión de Telegram en la página principal.</small></p>` : ''}
   </section>
   <section><h2>Moderación</h2>
     <label>Palabras prohibidas (separadas por coma)</label><input name="blockedWords" value="${esc(c.blockedWords.join(', '))}">
@@ -397,15 +604,16 @@ app.get('/s/:id', (req, res) => {
       : '<p><small>Todavía no hay mensajes registrados. Aparecerán aquí cuando el bot empiece a responder.</small></p>'}
   </section>
 
-  <section><h2>Eliminar número</h2>
+  ${A ? `<section><h2>Eliminar número</h2>
     <p><small>Desvincula el número y borra su configuración del bot. No se puede deshacer.</small></p>
     <form method="post" action="/s/${s.id}/delete" onsubmit="return confirm('¿Eliminar ${esc(s.label).replace(/'/g, '')} del bot? No se puede deshacer.')"><button class="danger">Eliminar número</button></form>
-  </section>`, waiting ? 20 : 0));
+  </section>` : ''}`, waiting ? 20 : 0));
 });
 
-app.post('/s/:id/connect', (req, res) => { const s = get(req, res); if (!s) return; s.stopped = false; s.retries = 0; s.connect(); setTimeout(() => res.redirect('/s/' + s.id), 2500); });
+app.post('/s/:id/connect', (req, res) => { const s = get(req, res); if (!s) return; if (inStock(s)) return res.redirect('/s/' + s.id); s.stopped = false; s.retries = 0; s.connect(); setTimeout(() => res.redirect('/s/' + s.id + (req.body.modo === 'qr' ? '?modo=qr' : '')), 2500); });
 app.post('/s/:id/pairing', async (req, res) => {
   const s = get(req, res); if (!s) return;
+  if (inStock(s)) return res.redirect('/s/' + s.id);
   const phone = digits(req.body.phone);
   if (!/^\d{8,15}$/.test(phone)) { s.log('Número inválido para el código: usa de 8 a 15 dígitos con código de país.'); return res.redirect('/s/' + s.id); }
   try { await s.requestPairingCode(phone); s.log('Código de vinculación generado.'); }
@@ -428,9 +636,17 @@ app.post('/s/:id/save', (req, res) => {
   c.adminNumbers = String(b.adminNumbers || '').split(',').map(x => digits(x)).filter(Boolean);
   c.enabled = b.enabled === 'on';
   c.binCommandEnabled = b.binCommandEnabled === 'on';
-  c.kickMessage = String(b.kickMessage || '');
-  c.telegramBridgeEnabled = b.telegramBridgeEnabled === 'on';
-  c.telegramGroupJid = String(b.telegramGroupJid || '').endsWith('@g.us') ? String(b.telegramGroupJid) : '';
+  if (b.kickMessage !== undefined) c.kickMessage = String(b.kickMessage || '');
+  if (req.isAdmin) {   // Telegram y archivo de conocimiento: solo el admin
+    c.telegramBridgeEnabled = b.telegramBridgeEnabled === 'on';
+    c.telegramGroupJid = String(b.telegramGroupJid || '').endsWith('@g.us') ? String(b.telegramGroupJid) : '';
+    c.knowledgeFile = String(b.knowledgeFile || '').trim();
+    c.tgBridgeEnabled = b.tgBridgeEnabled === 'on';
+    c.tgBot = String(b.tgBot || '').trim();
+    c.tgCommand = String(b.tgCommand || '{texto}').trim() || '{texto}';
+    c.tgDoneText = String(b.tgDoneText || '').trim();
+    c.tgWaitWords = String(b.tgWaitWords || '').trim();
+  }
   c.autoReplyEnabled = b.autoReplyEnabled === 'on';
   c.autoReplyGroups = b.autoReplyGroups === 'on';
   c.autoReplyGroupHint = String(b.autoReplyGroupHint || '');
@@ -439,40 +655,29 @@ app.post('/s/:id/save', (req, res) => {
   c.autoReplyFallback = String(b.autoReplyFallback || '');
   c.autoReplyMedia = String(b.autoReplyMedia || '');
   c.autoReplyCooldownMin = Math.max(0, Number(b.autoReplyCooldownMin) || 0);
-  c.knowledgeFile = String(b.knowledgeFile || '').trim();
-  c.tgBridgeEnabled = b.tgBridgeEnabled === 'on';
-  c.tgBot = String(b.tgBot || '').trim();
-  c.tgCommand = String(b.tgCommand || '{texto}').trim() || '{texto}';
-  c.tgDoneText = String(b.tgDoneText || '').trim();
-  c.tgWaitWords = String(b.tgWaitWords || '').trim();
-  c.autoReplyRules = String(b.autoReplyRules || '').split('\n').map(line => {
-    const i = line.indexOf('=');
-    if (i < 0) return null;
-    const match = line.slice(0, i).trim(), reply = line.slice(i + 1).trim();
-    return match && reply ? { match, reply } : null;
-  }).filter(Boolean);
   s.save(); s.log('Configuración guardada.');
   res.redirect('/s/' + s.id);
 });
 
-app.post('/s/:id/rental', (req, res) => {
+app.post('/s/:id/rental', adminOnly, (req, res) => {
   const s = get(req, res); if (!s) return;
   const c = s.config;
   c.name = String(req.body.name || '').trim().slice(0, 40) || c.name;
   c.client = String(req.body.client || '').trim().slice(0, 60);
   c.notes = String(req.body.notes || '').trim().slice(0, 300);
+  c.owner = cleanOwner(req.body.owner);
   c.expiresAt = fromInputDate(req.body.expiresAt);
   if (!s.expired) c.expiredNotified = false;
   s.save(); s.log(`Renta actualizada. Vence: ${fmtDate(c.expiresAt)}.`);
   res.redirect('/s/' + s.id);
 });
-app.post('/s/:id/extend', (req, res) => {
+app.post('/s/:id/extend', adminOnly, (req, res) => {
   const s = get(req, res); if (!s) return;
   s.extend(Math.max(1, Math.min(366, Number(req.body.days) || 30)));
   s.config.expiredNotified = false; s.save();
   res.redirect('/s/' + s.id);
 });
-app.post('/s/:id/toggle', (req, res) => {
+app.post('/s/:id/toggle', adminOnly, (req, res) => {
   const s = get(req, res); if (!s) return;
   s.config.active = !s.config.active; s.save();
   s.log(s.config.active ? 'Número reactivado.' : 'Número pausado manualmente.');
@@ -518,7 +723,7 @@ app.post('/s/:id/profile', async (req, res) => {
   await s.applyProfileStatus();
   res.redirect('/s/' + s.id);
 });
-app.post('/s/:id/delete', async (req, res) => {
+app.post('/s/:id/delete', adminOnly, async (req, res) => {
   const s = get(req, res); if (!s) return;
   s.stopped = true; s.deleted = true;
   const sock = s.sock; s.sock = null;
@@ -533,11 +738,11 @@ app.post('/s/:id/delete', async (req, res) => {
 app.post('/s/:id/mensajes/clear', (req, res) => { const s = get(req, res); if (!s) return; s.clearMsgLog(); s.log('Registro de mensajes vaciado.'); res.redirect('/s/' + s.id); });
 
 // ---- Puente de Telegram (cuenta de usuario): login y estado ----
-app.post('/tg/send-code', async (req, res) => {
+app.post('/tg/send-code', adminOnly, async (req, res) => {
   const r = await tgUser.sendCode(req.body.phone || '');
   res.redirect('/?tg=' + encodeURIComponent(r.error ? ('Error: ' + r.error) : 'Código enviado. Escríbelo abajo.'));
 });
-app.post('/tg/sign-in', async (req, res) => {
+app.post('/tg/sign-in', adminOnly, async (req, res) => {
   const r = await tgUser.signIn(req.body.code || '', req.body.password || '');
   let msg = 'Listo.';
   if (r.error) msg = 'Error: ' + r.error;
@@ -545,6 +750,262 @@ app.post('/tg/sign-in', async (req, res) => {
   else if (r.ok) msg = '¡Sesión de Telegram iniciada! 🎉';
   res.redirect('/?tg=' + encodeURIComponent(msg));
 });
-app.post('/tg/logout', async (req, res) => { await tgUser.logout(); res.redirect('/?tg=' + encodeURIComponent('Sesión de Telegram cerrada.')); });
+app.post('/tg/logout', adminOnly, async (req, res) => { await tgUser.logout(); res.redirect('/?tg=' + encodeURIComponent('Sesión de Telegram cerrada.')); });
+
+// ---- Conocimiento de cada número (lo edita el admin o el cliente dueño del número) ----
+const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 60 ? `hace ${Math.max(1, m)} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} día(s)`; };
+app.get('/s/:id/conocimiento', (req, res) => {
+  const s = get(req, res); if (!s) return;
+  const rules = s.config.autoReplyRules || [];
+  const pend = s.pendingSorted();
+  const msg = req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : '';
+  const q = String(req.query.probar || '').slice(0, 300);
+  let test = '';
+  if (q) {
+    const r = s.testQuestion(q);
+    test = r
+      ? `<p role="status">✅ Contestaría con la respuesta <b>${r.source === 'propia' ? 'propia' : 'del conocimiento general'}</b> “${esc(r.match)}”:</p><div class="log">${esc(r.reply)}</div>`
+      : `<p role="status">❓ No encontró respuesta en el conocimiento. ${s.config.autoReplyFallback ? 'Mandaría tu mensaje de “no entendí”' : 'Usaría la bienvenida o la IA, si está activada'}. Agrégala abajo.</p>`;
+  }
+  const pendHtml = pend.map(p => `<div class="card">
+      <h3>“${esc(p.q)}”</h3>
+      <p><small>${p.count > 1 ? `<b>${p.count} veces</b> · ` : ''}${ago(p.at)} · de ${p.who.map(w => '+' + esc(w)).join(', ')}</small></p>
+      <form method="post" action="/s/${s.id}/conocimiento/add">
+        <input type="hidden" name="pendingId" value="${esc(p.id)}">
+        <label>Palabras que la activan (separadas por coma)</label><input name="match" value="${esc(p.key)}" required>
+        <label>Respuesta</label><textarea name="reply" rows="3" required></textarea>
+        <button>Enseñar</button>
+      </form>
+      <form method="post" action="/s/${s.id}/pendientes/${esc(p.id)}/ignore" style="margin-top:8px"><button class="ghost">Ignorar</button></form>
+    </div>`).join('');
+  const rulesHtml = rules.map(r => `<details class="card" style="margin:8px 0">
+      <summary style="cursor:pointer"><b style="color:var(--gold-light)">${esc(r.match)}</b><br><small>${esc(r.reply.slice(0, 90))}${r.reply.length > 90 ? '…' : ''}</small></summary>
+      <form method="post" action="/s/${s.id}/conocimiento/${esc(r.id)}/edit">
+        <label>Palabras que la activan</label><input name="match" value="${esc(r.match)}" required>
+        <label>Respuesta</label><textarea name="reply" rows="4" required>${esc(r.reply)}</textarea>
+        <button>Guardar</button>
+      </form>
+      <form method="post" action="/s/${s.id}/conocimiento/${esc(r.id)}/delete" onsubmit="return confirm('¿Borrar esta respuesta?')" style="margin-top:8px"><button class="danger">Borrar</button></form>
+    </details>`).join('') || '<p><small>Todavía no hay respuestas propias. Agrega la primera arriba.</small></p>';
+  res.send(page('Conocimiento · ' + s.label, `${topBar(req)}
+  <p><a href="/s/${s.id}">← ${esc(s.label)}</a></p>
+  <h1>Conocimiento</h1><p>Lo que el bot de <b>${esc(s.label)}</b> sabe contestar.${s.config.autoReplyEnabled ? '' : ' <span class="badge warn">Las respuestas automáticas están apagadas en este número</span>'}</p>
+  ${msg}
+  <section><h2>🧪 Probar</h2>
+    <form method="get" action="/s/${s.id}/conocimiento"><div class="row"><input name="probar" value="${esc(q)}" placeholder="Escribe una pregunta como si fueras cliente"><button>Probar</button></div></form>
+    ${test}
+  </section>
+
+  <section><h2>❓ Preguntas sin respuesta (${pend.length})</h2>
+    <p><small>Lo que te preguntaron y el bot no encontró en su conocimiento. Escribe la respuesta y la aprende al instante. Las más repetidas salen primero.</small></p>
+    ${pend.length ? `<div class="cards">${pendHtml}</div>
+      <form method="post" action="/s/${s.id}/pendientes/clear" onsubmit="return confirm('¿Ignorar todas las preguntas pendientes?')" style="margin-top:12px"><button class="ghost">Ignorar todas</button></form>`
+      : '<p><small>🎉 Nada pendiente. Aquí aparecerán las preguntas que el bot no sepa contestar.</small></p>'}
+  </section>
+
+  <section><h2>➕ Agregar respuesta</h2>
+    <form method="post" action="/s/${s.id}/conocimiento/add">
+      <label>Palabras o frases que la activan (separadas por coma)</label><input name="match" placeholder="precio, cuánto cuesta, planes" required>
+      <label>Respuesta</label><textarea name="reply" rows="4" placeholder="Nuestros planes empiezan en $150 al mes." required></textarea>
+      <button>Agregar</button>
+    </form>
+    <p><small>Trucos: separa con <b>||</b> varias versiones y el bot elige una al azar. Escribe <b>audio:archivo.ogg</b> o <b>video:archivo.mp4 | texto</b> para mandar un archivo del repo.</small></p>
+  </section>
+
+  <section><h2>📚 Respuestas propias (${rules.length})</h2>
+    <p><small>Toca una para editarla.</small></p>
+    ${rulesHtml}
+  </section>
+
+  <section><h2>📋 Pegar varias</h2>
+    <form method="post" action="/s/${s.id}/conocimiento/import">
+      <label>Una por línea: <b>palabras = respuesta</b></label>
+      <textarea name="lines" rows="5" placeholder="horario = Atendemos de 9am a 6pm.&#10;ubicación, dirección = Estamos en Av. Tulum 123, Cancún."></textarea>
+      <button>Agregar todas</button>
+    </form>
+  </section>`));
+});
+const backToKb = (res, s, msg) => res.redirect(`/s/${s.id}/conocimiento?msg=` + encodeURIComponent(msg));
+app.post('/s/:id/conocimiento/add', (req, res) => {
+  const s = get(req, res); if (!s) return;
+  const r = s.addRule(req.body.match, req.body.reply);
+  if (r.error) return backToKb(res, s, 'Error: ' + r.error);
+  if (req.body.pendingId) s.dismissPending(String(req.body.pendingId));
+  s.log(`Conocimiento: respuesta agregada (“${r.rule.match}”).`);
+  backToKb(res, s, `Listo, ya sabe contestar “${r.rule.match}”.${r.learned ? ` También resolvió ${r.learned} pregunta(s) pendiente(s).` : ''}`);
+});
+app.post('/s/:id/conocimiento/import', (req, res) => {
+  const s = get(req, res); if (!s) return;
+  const r = s.importRules(req.body.lines);
+  if (r.added) s.log(`Conocimiento: ${r.added} respuesta(s) agregadas de golpe.`);
+  backToKb(res, s, `${r.added} respuesta(s) agregadas.${r.skipped ? ` ${r.skipped} línea(s) no se pudieron leer (formato: palabras = respuesta).` : ''}`);
+});
+app.post('/s/:id/conocimiento/:rid/edit', (req, res) => {
+  const s = get(req, res); if (!s) return;
+  const r = s.updateRule(req.params.rid, req.body.match, req.body.reply);
+  backToKb(res, s, r.error ? 'Error: ' + r.error : `Respuesta “${r.rule.match}” guardada.${r.learned ? ` Resolvió ${r.learned} pregunta(s) pendiente(s).` : ''}`);
+});
+app.post('/s/:id/conocimiento/:rid/delete', (req, res) => {
+  const s = get(req, res); if (!s) return;
+  s.deleteRule(req.params.rid);
+  backToKb(res, s, 'Respuesta borrada.');
+});
+app.post('/s/:id/pendientes/:pid/ignore', (req, res) => { const s = get(req, res); if (!s) return; s.dismissPending(req.params.pid); backToKb(res, s, 'Pregunta ignorada.'); });
+app.post('/s/:id/pendientes/clear', (req, res) => { const s = get(req, res); if (!s) return; s.clearPending(); backToKb(res, s, 'Se ignoraron todas las preguntas pendientes.'); });
+
+// ---- Inventario de eSIMs con código de acceso (solo admin) ----
+const fmtPhone = p => { const d = users.phoneKey(p); return d.length === 10 ? `${d.slice(0, 3)} ${d.slice(3, 6)} ${d.slice(6)}` : d; };
+const baseUrl = req => `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}`;
+app.get('/inventario', adminOnly, (req, res) => {
+  const msg = req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : '';
+  const all = [...sessions.values()].filter(s => s.config.activation);
+  const avail = all.filter(inStock).sort((a, b) => a.config.activation.createdAt - b.config.activation.createdAt);
+  const sold = all.filter(s => !inStock(s)).sort((a, b) => b.config.activation.usedAt - a.config.activation.usedAt);
+  const link = baseUrl(req) + '/login';
+  const availHtml = avail.map(s => { const a = s.config.activation;
+    const ticket = `Número: ${fmtPhone(s.config.phone)}\nCódigo de activación: ${a.code}\nEntra aquí: ${link}`;
+    return `<div class="card">
+      <h3>${esc(fmtPhone(s.config.phone))}</h3>
+      <p>Código: <b style="font-size:18px;letter-spacing:.12em;color:var(--gold-light)">${esc(a.code)}</b></p>
+      <p><small>${a.days ? a.days + ' días de renta al activar' : 'Sin vencimiento'}</small></p>
+      <textarea readonly rows="3" onclick="this.select()" style="font-size:12px;min-height:0">${esc(ticket)}</textarea>
+      <form method="post" action="/inventario/${s.id}/codigo" class="inline"><button class="ghost">Nuevo código</button></form>
+      <form method="post" action="/inventario/${s.id}/quitar" class="inline" onsubmit="return confirm('¿Quitar ${esc(fmtPhone(s.config.phone))} del inventario?')"><button class="danger">Quitar</button></form>
+    </div>`; }).join('') || '<p><small>No hay números disponibles. Agrega abajo.</small></p>';
+  const soldHtml = sold.map(s => `<a class="card" href="/s/${s.id}">
+      <h3>${esc(fmtPhone(s.config.phone) || s.label)}</h3>
+      <p>Cliente: <b>${esc(s.config.client || s.config.owner || '—')}</b>${s.config.owner ? ' · usuario ' + esc(s.config.owner) : ''}</p>
+      <p><small>Activado ${new Date(s.config.activation.usedAt).toLocaleDateString('es-MX', { timeZone: 'America/Cancun', day: 'numeric', month: 'short', year: 'numeric' })} · Vence: ${fmtDate(s.config.expiresAt)}</small></p>
+      <p>${connBadge(s)} ${rentalBadge(s)}</p>
+    </a>`).join('') || '<p><small>Todavía no has vendido ninguno.</small></p>';
+  res.send(page('Inventario · Multi Bot', `${topBar(req)}
+  <p><a href="/">← Todos los números</a></p>
+  <h1>Inventario de eSIMs</h1>
+  <p>Cada número lleva un código de acceso de un solo uso. Al vender, mándale al cliente el texto de su tarjeta: entra a <b>${esc(link)}</b>, pone su número, su código de activación y crea su contraseña.</p>
+  ${msg}
+  <section><h2>📦 Disponibles (${avail.length})</h2><div class="cards">${availHtml}</div></section>
+  <section><h2>➕ Agregar números</h2>
+    <form method="post" action="/inventario">
+      <label>Números (uno por línea, 10 dígitos)</label>
+      <textarea name="phones" rows="6" inputmode="tel" placeholder="998 123 4567&#10;998 765 4321" required></textarea>
+      <label>Días de renta (empiezan a contar cuando el cliente activa; 0 = sin vencimiento)</label>
+      <input name="days" type="number" min="0" max="366" value="30">
+      <button>Agregar y generar códigos</button>
+    </form>
+  </section>
+  <section><h2>✅ Vendidos (${sold.length})</h2><div class="cards">${soldHtml}</div></section>`));
+});
+const backToInv = (res, msg) => res.redirect('/inventario?msg=' + encodeURIComponent(msg));
+app.post('/inventario', adminOnly, (req, res) => {
+  const days = Math.max(0, Math.min(366, Number(req.body.days) || 0));
+  const taken = new Set([...sessions.values()].map(s => users.phoneKey(s.config.phone)).filter(Boolean));
+  let added = 0; const bad = [], dup = [];
+  for (const raw of String(req.body.phones || '').split(/[\r\n,;]+/)) {
+    if (!raw.trim()) continue;
+    const p = users.phoneKey(raw);
+    if (p.length < 10 || p.length > 13) { bad.push(raw.trim()); continue; }
+    if (taken.has(p) || users.exists(p)) { dup.push(fmtPhone(p)); continue; }
+    if (added >= 200) break;
+    const id = crypto.randomBytes(4).toString('hex');
+    const dir = path.join(SESS_DIR, id);
+    fs.mkdirSync(dir, { recursive: true });
+    const s = new Session(dir, id);
+    Object.assign(s.config, { name: fmtPhone(p), phone: p, client: '', owner: '', createdAt: Date.now(), expiresAt: 0, active: true,
+      activation: { code: newCode(), days, phone: p, createdAt: Date.now(), usedAt: 0, usedBy: '' } });
+    s.save(); sessions.set(id, s); taken.add(p); added++;
+    s.log('Agregado al inventario.');
+  }
+  backToInv(res, `${added} número(s) agregados con su código.` + (dup.length ? ` Ya existían: ${dup.join(', ')}.` : '') + (bad.length ? ` No parecen números válidos: ${bad.slice(0, 5).join(', ')}.` : ''));
+});
+const stockItem = (req, res) => { const s = sessions.get(req.params.id); if (!s || !inStock(s)) { backToInv(res, 'Ese número ya no está disponible.'); return null; } return s; };
+app.post('/inventario/:id/codigo', adminOnly, (req, res) => {
+  const s = stockItem(req, res); if (!s) return;
+  s.config.activation.code = newCode(); s.save();
+  backToInv(res, `Nuevo código para ${fmtPhone(s.config.phone)}: ${s.config.activation.code}. El anterior ya no sirve.`);
+});
+app.post('/inventario/:id/quitar', adminOnly, (req, res) => {
+  const s = stockItem(req, res); if (!s) return;
+  s.stopped = true; s.deleted = true;
+  sessions.delete(s.id);
+  fs.rmSync(s.dir, { recursive: true, force: true });
+  backToInv(res, `${fmtPhone(s.config.phone)} quitado del inventario.`);
+});
+
+// ---- Usuarios (solo admin) ----
+app.get('/usuarios', adminOnly, (req, res) => {
+  const msg = req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : '';
+  const count = u => [...sessions.values()].filter(s => s.config.owner === u).length;
+  const rows = users.list().map(u => `<div class="card">
+      <h3>${esc(u.name || u.username)}</h3>
+      <p>Usuario: <b>${esc(u.username)}</b> · ${count(u.username)} número(s) · ${u.active ? '<span class="badge ok">Activo</span>' : '<span class="badge off">Desactivado</span>'}</p>
+      <form method="post" action="/usuarios/${encodeURIComponent(u.username)}/password" class="row">
+        <input name="password" type="password" minlength="8" placeholder="Nueva contraseña" autocomplete="new-password" required><button class="ghost">Cambiar</button></form>
+      <form method="post" action="/usuarios/${encodeURIComponent(u.username)}/toggle" class="inline"><button class="ghost">${u.active ? 'Desactivar' : 'Activar'}</button></form>
+      <form method="post" action="/usuarios/${encodeURIComponent(u.username)}/delete" class="inline" onsubmit="return confirm('¿Borrar al usuario ${esc(u.username)}? Sus números quedan contigo (admin).')"><button class="danger">Borrar</button></form>
+    </div>`).join('') || '<p><small>Todavía no hay usuarios.</small></p>';
+  res.send(page('Usuarios · Multi Bot', `${topBar(req)}
+  <p><a href="/">← Todos los números</a></p>
+  <h1>Usuarios</h1><p>Cada usuario entra con su propio login y solo ve los números que le asignes (en la sección “Renta” de cada número).</p>
+  ${msg}
+  <section><h2>Crear usuario</h2>
+    <form method="post" action="/usuarios">
+      <label>Nombre (para identificarlo)</label><input name="name" placeholder="Ej. Juan Pérez">
+      <label>Usuario (para entrar)</label><input name="username" autocapitalize="none" placeholder="ej. juanperez" required>
+      <label>Contraseña (mínimo 8 caracteres)</label><input name="password" type="password" minlength="8" autocomplete="new-password" required>
+      <label>Asignarle estos números (opcional)</label>
+      <div class="grps">${[...sessions.values()].map(s => `<label class="grp"><input type="checkbox" name="sessions" value="${esc(s.id)}"> ${esc(s.label)}${s.config.owner ? ' <small>(' + esc(s.config.owner) + ')</small>' : ''}</label>`).join('') || '<small>No hay números.</small>'}</div>
+      <button>Crear usuario</button>
+    </form>
+  </section>
+  <section><h2>Usuarios (${users.list().length})</h2><div class="cards">${rows}</div></section>`));
+});
+const backToUsers = (res, msg) => res.redirect('/usuarios?msg=' + encodeURIComponent(msg));
+app.post('/usuarios', adminOnly, (req, res) => {
+  const r = users.create(req.body.username, req.body.password, req.body.name);
+  if (r.error) return backToUsers(res, 'Error: ' + r.error);
+  for (const id of [].concat(req.body.sessions || [])) {
+    const s = sessions.get(String(id));
+    if (s) { s.config.owner = r.username; s.save(); s.log(`Asignado al usuario ${r.username}.`); }
+  }
+  backToUsers(res, `Usuario ${r.username} creado.`);
+});
+app.post('/usuarios/:u/password', adminOnly, (req, res) => {
+  const r = users.setPassword(req.params.u, req.body.password);
+  backToUsers(res, r.error ? 'Error: ' + r.error : `Contraseña de ${req.params.u} cambiada. Sus sesiones abiertas se cerraron.`);
+});
+app.post('/usuarios/:u/toggle', adminOnly, (req, res) => {
+  const u = users.list().find(x => x.username === req.params.u);
+  if (!u) return backToUsers(res, 'Error: No existe ese usuario.');
+  users.update(u.username, { active: !u.active });
+  backToUsers(res, u.active ? `${u.username} desactivado: ya no puede entrar.` : `${u.username} activado.`);
+});
+app.post('/usuarios/:u/delete', adminOnly, (req, res) => {
+  const r = users.remove(req.params.u);
+  if (r.error) return backToUsers(res, 'Error: ' + r.error);
+  for (const s of sessions.values()) if (s.config.owner === req.params.u) { s.config.owner = ''; s.save(); }
+  backToUsers(res, `Usuario ${req.params.u} borrado. Sus números quedaron contigo.`);
+});
+
+// ---- Mi contraseña (clientes) ----
+app.get('/cuenta', (req, res) => {
+  const msg = req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : '';
+  res.send(page('Mi cuenta · Multi Bot', `${topBar(req)}
+  <p><a href="/">← Volver</a></p><h1>Mi contraseña</h1>${msg}
+  <section style="max-width:460px">${req.isAdmin
+    ? '<p>La contraseña del admin se cambia en Render → Environment → <b>ADMIN_PASSWORD</b>. Al cambiarla se cierran las sesiones del admin.</p>'
+    : `<form method="post" action="/cuenta">
+        <label>Contraseña actual</label><input name="current" type="password" autocomplete="current-password" required>
+        <label>Nueva contraseña (mínimo 8 caracteres)</label><input name="password" type="password" minlength="8" autocomplete="new-password" required>
+        <button>Cambiar contraseña</button></form>`}
+  </section>`));
+});
+app.post('/cuenta', (req, res) => {
+  if (req.isAdmin) return res.redirect('/cuenta');
+  if (!users.checkLogin(req.user.username, req.body.current || '')) return res.redirect('/cuenta?msg=' + encodeURIComponent('La contraseña actual no es correcta.'));
+  const r = users.setPassword(req.user.username, req.body.password);
+  if (r.error) return res.redirect('/cuenta?msg=' + encodeURIComponent(r.error));
+  users.setSessionCookie(req, res, req.user.username);   // sigue dentro con la nueva contraseña
+  res.redirect('/cuenta?msg=' + encodeURIComponent('Listo, contraseña cambiada.'));
+});
 
 app.listen(PORT, '0.0.0.0', () => console.log(`Panel disponible en puerto ${PORT} · ${sessions.size} número(s)`));
