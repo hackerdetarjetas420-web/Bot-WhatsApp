@@ -1,0 +1,60 @@
+# ABSOLUTE DATA - Base de conocimiento del bot
+# Formato: palabras,que,activan = respuesta
+# Regla: nunca una palabra genérica sola (web, pagina, app). Siempre acompañada.
+
+# --- Saludos ---
+hola, buenas, buenos dias, buenas tardes, buenas noches, que tal, hey= ¡Hola! 👋 Soy el asistente de ABSOLUTE DATA 🤖 Hacemos desarrollo de software y ciberseguridad. ¿En qué te ayudo?
+
+# --- Servicios (en general) ---
+servicios, que ofrecen, que hacen, que manejan, a que se dedican, que venden= En ABSOLUTE DATA hacemos: 💻 Páginas y sistemas web · 🤖 Bots y automatizaciones · 🛡️ Ciberseguridad (auditorías y hacking ético). ¿Cuál te interesa?
+
+# --- PRECIO general (cuando no mencionan un servicio) ---
+precio, cuanto cuesta, costo, cuanto cobran, tarifa, cotizacion, cuanto sale= Los precios dependen de cada proyecto 💬 Cuéntame qué necesitas y te armo una cotización gratis, sin compromiso.
+
+# --- PRECIO de página web (precio + pagina/web/sitio: gana sobre el precio general) ---
+precio pagina, precio web, precio sitio, costo pagina, costo sitio web, cuanto cuesta una pagina, cuanto cuesta un sitio, cuanto una pagina web= Una página web se cotiza según lo que necesites (secciones, tienda en línea, panel…). Agenda una cita gratis y te doy el precio exacto. 💻
+
+# --- PRECIO de ciberseguridad ---
+precio auditoria, precio seguridad, costo auditoria, cuanto cuesta una auditoria, precio pentest, cuanto cuesta un pentest= Una auditoría de seguridad se cotiza según el tamaño de tu sistema. Cuéntame qué quieres proteger y te paso el precio. 🛡️
+
+# --- Servicio: página web (verbos de acción, no "web" solo) ---
+quiero una pagina, necesito una pagina, quiero un sitio, necesito un sitio, hacen paginas, desarrollan sitios, me haces una pagina, construir un sitio= Hacemos páginas y sistemas web a la medida: rápidos, seguros y sin plantillas genéricas. Cuéntame qué necesitas y te armo una propuesta. 💻
+
+# --- Servicio: ciberseguridad ---
+ciberseguridad, seguridad informatica, auditoria, auditoria de seguridad, vulnerabilidades, proteger mi sistema, proteger mi negocio= Revisamos tu sitio o sistema como lo haría un atacante —pero de tu lado y con permiso— y te damos un reporte con los huecos y cómo cerrarlos. 🛡️
+
+# --- Servicio: pentest / hacking ético ---
+pentest, prueba de penetracion, hacking etico, hackeo etico, simular ataque= Simulamos un ataque real y controlado a tu sistema (con tu permiso) para hallar por dónde se podrían meter, y te damos el reporte con las soluciones. 🛡️
+
+# --- ¿Es legal? ---
+es legal, eso es legal, es hacking etico, hackeas, haces hackeo= Sí, 100% legal. Solo trabajamos con permiso por escrito del dueño (el scope). Hacking ético = encontrar fallas para protegerte, nunca para dañar. ✅
+
+# --- Servicio: bots ---
+quiero un bot, hacen bots, bot de whatsapp, bot de telegram, necesito un bot, bot para mi negocio= Hacemos bots para WhatsApp, Telegram y web 🤖 para atender clientes o automatizar tu negocio. ¿Para qué lo quieres?
+
+# --- Servicio: apps / automatización ---
+quiero una app, hacen apps, desarrollan aplicaciones, necesito una app, automatizar, automatizacion= Desarrollamos apps y automatizaciones a la medida. Cuéntame tu idea y la aterrizamos. 🚀
+
+# --- Agendar cita ---
+cita, agendar, reservar, apartar, quiero una cita, hacer una cita= Trabajamos solo con cita 📅 Dime qué día y hora te acomoda y lo coordinamos. También por correo: cybersecurity@absolutedata.vip
+
+# --- Contratar ---
+contratar, quiero contratar, como empiezo, como contrato, quiero trabajar con ustedes= ¡Vamos! 🚀 Cuéntame qué necesitas y agendamos una cita para arrancar tu proyecto.
+
+# --- Contacto ---
+correo, email, mail= 📧 cybersecurity@absolutedata.vip
+telefono, numero, celular, whatsapp, contacto= 📱 +52 984 397 4014 · 📧 cybersecurity@absolutedata.vip · 🌐 absolutedata.vip
+
+# --- Link / sitio (frases específicas, nunca "web" solo) ---
+cual es tu pagina, tu sitio oficial, pagina oficial, link de tu pagina, donde los veo, su portafolio, mandame tu pagina= 🌐 absolutedata.vip — ahí ves todo lo que hacemos.
+
+# --- Horario ---
+horario, a que hora, cuando atienden, cuando abren, hora de atencion= Atendemos solo con cita, cualquier día de la semana 📅 Dime qué te acomoda y lo agendamos.
+
+# --- Quién eres / la marca ---
+quien eres, eres un bot, eres una persona= Soy el asistente virtual de ABSOLUTE DATA 🤖 Si necesitas algo que no resuelvo, te paso con el equipo.
+absolute data, que es absolute data, quienes son= ABSOLUTE DATA es tecnología, desarrollo y ciberseguridad. Construimos con precisión, auditamos sin concesiones y protegemos con permiso. ⚡🛡️
+
+# --- Despedidas ---
+gracias, muchas gracias= ¡Con gusto! 🙌 Aquí estoy para lo que necesites.
+adios, bye, hasta luego, nos vemos= ¡Hasta pronto! 👋 ABSOLUTE DATA — protegemos con permiso. 🛡️
