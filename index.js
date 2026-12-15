@@ -161,6 +161,9 @@ app.post('/login', (req, res) => {
 });
 app.post('/logout', (req, res) => { users.clearSessionCookie(res); res.redirect('/login'); });
 
+// API con token para el conector de Absolute IA (no usa la sesión del panel).
+app.use('/api/v1', (req, res, next) => botApi(req, res, next));
+
 // Todo lo demás requiere sesión iniciada.
 app.use((req, res, next) => {
   const user = users.userFromRequest(req);
@@ -201,6 +204,7 @@ for (const id of fs.readdirSync(SESS_DIR)) {
   try { if (fs.statSync(dir).isDirectory()) sessions.set(id, new Session(dir, id)); }
   catch (e) { console.error(`[Multi Bot] No se pudo cargar el número ${id}: ${e.message}`); }
 }
+const botApi = require('./api').createApi(sessions);
 // Arranca las conexiones de una en una para no saturar al iniciar.
 // Los números en inventario (sin activar) no se conectan: todavía no tienen WhatsApp.
 const inStock = s => Boolean(s.config.activation && !s.config.activation.usedAt);
