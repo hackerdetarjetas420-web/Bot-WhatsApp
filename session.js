@@ -11,6 +11,8 @@ const { parseContacts, fillTemplate } = require('./contacts');
 const { handleBinCommand } = require('./bin');
 const { loadKnowledge, loadKnowledgeFiles } = require('./knowledge');
 const { askAI } = require('./ia'); // respaldo con IA de código abierto (Groq)
+const { Historial } = require('./historial');
+const claude = require('./claude');
 const tgUser = require('./telegram-user');
 // Caché de conocimiento. La clave '*' es la general (conocimiento*.txt de la raíz).
 // Un número con "knowledgeFile" carga SOLO sus archivos, aislado del resto.
@@ -150,6 +152,7 @@ const DEFAULTS = {
   autoReplyRules: [],
   autoReplyFallback: '',
   knowledgeFile: '',
+  historyEnabled: false, claudeEnabled: false, claudePrompt: '', claudeDailyLimit: 200,
   tgBridgeEnabled: false,
   tgBot: '',
   tgCommand: '{texto}',
@@ -195,6 +198,8 @@ class Session {
     this.groupList = []; this.recent = new Map(); this.warnings = new Map(); this.logs = [];
     this.greeted = new Map(); this.lastAuto = new Map(); this.rudeWarned = new Map(); this.topics = new Map();
     this.lastSent = Date.now(); this.sendingAvisos = false; this.bcRunning = false;
+    this.history = new Historial(path.join(dir, 'historial.jsonl'));
+    this.claudeDay = ''; this.claudeCount = 0;
     this.pendFile = path.join(dir, 'pendientes.json');
     this.pending = (() => { const v = readJson(this.pendFile, []); return Array.isArray(v) ? v : []; })();
     // Cada respuesta propia lleva un id para poder editarla o borrarla desde el panel.
@@ -270,13 +275,15 @@ class Session {
       found.count++; found.at = now;
       if (!found.who.includes(who)) found.who = [...found.who, who].slice(-5);
     } else {
-      this.pending.unshift({ id: newId(), key, q, count: 1, at: now, who: [who] });
+      found = { id: newId(), key, q, count: 1, at: now, who: [who] };
+      this.pending.unshift(found);
       if (this.pending.length > MAX_PENDING) {                     // se quedan las más preguntadas y recientes
         this.pending.sort((a, b) => b.count - a.count || b.at - a.at);
         this.pending = this.pending.slice(0, MAX_PENDING);
       }
     }
     this.savePending();
+    return found.id;
   }
   pendingSorted() { return [...this.pending].sort((a, b) => b.count - a.count || b.at - a.at); }
   dismissPending(id) { this.pending = this.pending.filter(p => p.id !== id); this.savePending(); }
@@ -304,6 +311,34 @@ class Session {
     this.msgLog.unshift({ at: Date.now(), who: String(who || ''), q: String(q || '').slice(0, 500), a: String(a || '').slice(0, 1000) });
     if (this.msgLog.length > 200) this.msgLog = this.msgLog.slice(0, 200);
     try { fs.writeFileSync(this.msgFile, JSON.stringify(this.msgLog)); } catch (e) { console.error(`[${this.id}] No se pudo guardar el registro de mensajes: ${e.message}`); }
+  }
+  // Historial: TODOS los mensajes (entrantes, salientes y grupos), si está activado en este número.
+  saveHistory(m) {
+    const chat = m.key?.remoteJid || '';
+    if (this.deleted || !this.config.historyEnabled || !m.message || !chat || chat === 'status@broadcast') return;
+    const kind = this.mediaKind(m), text = this.getText(m);
+    if (!text && !kind) return;                               // reacciones y avisos internos de WhatsApp
+    this.history.add({
+      id: m.key.id || '', at: (Number(m.messageTimestamp) || Math.floor(Date.now() / 1000)) * 1000, chat,
+      from: m.key.fromMe ? 'yo' : (m.key.participant || chat), name: m.key.fromMe ? '' : (m.pushName || ''), me: Boolean(m.key.fromMe), kind, text
+    });
+  }
+  // Pregunta a Claude con el conocimiento de este número y los últimos mensajes de ese chat.
+  async claudeReply(jid, text) {
+    const c = this.config;
+    if (!c.claudeEnabled || !claude.configured()) return null;
+    if (this.claudeDay !== today()) { this.claudeDay = today(); this.claudeCount = 0; }
+    if (this.claudeCount >= c.claudeDailyLimit) { this.log('Claude: se alcanzó el límite diario de respuestas.'); return null; }
+    this.claudeCount++;
+    return claude.askClaude({
+      text, extra: c.claudePrompt, rules: [...(c.autoReplyRules || []), ...this.knowledge()],
+      history: c.historyEnabled ? this.history.chat(jid, 10) : []
+    });
+  }
+  // Deja la respuesta de Claude como sugerencia en la pregunta pendiente, para aprobarla desde el panel.
+  suggestPending(id, reply) {
+    const p = this.pending.find(x => x.id === id);
+    if (p) { p.sug = reply.slice(0, 1000); this.savePending(); }
   }
   clearMsgLog() { this.msgLog = []; try { fs.writeFileSync(this.msgFile, '[]'); } catch {} }
   get label() { return this.config.name || this.config.phone || this.id; }
@@ -393,7 +428,9 @@ class Session {
       socket.ev.on('groups.update', () => this.refreshGroups());
       socket.ev.on('group-participants.update', () => this.refreshGroups());
       socket.ev.on('messages.upsert', async ({ messages, type }) => {
-        if (this.sock !== socket || type !== 'notify') return;
+        if (this.sock !== socket) return;
+        for (const m of messages) { try { this.saveHistory(m); } catch (e) { this.log('Error en historial: ' + e.message); } }
+        if (type !== 'notify') return;
         for (const m of messages) {
           await this.handleBan(m).catch(e => this.log('Error en .ban: ' + e.message));
           await this.handleBin(m).catch(e => this.log('Error en .bin: ' + e.message));
@@ -669,7 +706,7 @@ class Session {
       }
       // si no es saludo, sigue el flujo normal para que el dueño pueda probar preguntas
     }
-    let reply = null, fromTg = false;
+    let reply = null, fromTg = false, pendId = null, fromAI = false;
     // Puente de Telegram: manda el mensaje a un bot de Telegram y usa su respuesta (si está activado).
     if (c.tgBridgeEnabled && c.tgBot && text && isPrivate) {
       this.tgBusy = this.tgBusy || new Set();
@@ -725,7 +762,15 @@ class Session {
         if (this.topics.size > 2000) { const cut = Date.now() - 10 * 60000; for (const [k, v] of this.topics) if (v.at < cut) this.topics.delete(k); }
       } else {
         // El conocimiento no tuvo respuesta: se guarda para enseñarla desde el panel.
-        try { this.notePending((m.key.participant || jid).split('@')[0], text); } catch (e) { console.error(`[${this.id}] Pendientes: ${e.message}`); }
+        try { pendId = this.notePending((m.key.participant || jid).split('@')[0], text); } catch (e) { console.error(`[${this.id}] Pendientes: ${e.message}`); }
+      }
+    }
+    if (!reply && isPrivate && text && c.claudeEnabled) {    // 1.5) el conocimiento no supo: contesta Claude
+      const ai = await this.claudeReply(jid, text);
+      if (ai) {
+        reply = ai; fromAI = true; this.greeted.set(jid, now);
+        if (pendId) this.suggestPending(pendId, ai);
+        this.log('🤖 Respuesta de Claude para ' + jid.split('@')[0] + '.');
       }
     }
     if (!reply && isPrivate && kind && !text) reply = c.autoReplyMedia || null;  // 2) foto/audio: solo en privado
@@ -745,15 +790,15 @@ class Session {
     if (fromTg && reply && !this.isConnected) { this.log('⚠️ Respuesta de Telegram descartada: WhatsApp está desconectado.'); return; }
     if (!reply || !this.isConnected) return;
     // variantes: si la respuesta trae "||", elige una al azar para sonar más natural
-    if (!fromTg && reply.includes('||')) {
+    if (!fromTg && !fromAI && reply.includes('||')) {
       const opts = reply.split('||').map(x => x.trim()).filter(Boolean);
       if (opts.length) reply = opts[Math.floor(Math.random() * opts.length)];
     }
     const tipo = kind === 'imagen' ? 'foto' : (kind || 'mensaje');
-    if (!fromTg) reply = reply.replace(/\{tipo\}/gi, tipo).replace(/\\n/g, '\n');  // \n en el texto = salto de línea real
+    if (!fromTg && !fromAI) reply = reply.replace(/\{tipo\}/gi, tipo).replace(/\\n/g, '\n');  // \n en el texto = salto de línea real
     this.lastAuto.set(flKey, now);
     const who = jid.split('@')[0];
-    const am = fromTg ? null : /^audio:/i.exec(reply);                       // respuesta tipo audio:nombre.ogg
+    const am = fromTg || fromAI ? null : /^audio:/i.exec(reply);                       // respuesta tipo audio:nombre.ogg
     if (am) {
       const name = path.basename(reply.slice(am[0].length).trim());
       let fp = null;
@@ -766,7 +811,7 @@ class Session {
       this.recordMsg(who, text || ('[' + tipo + ']'), reply);
       return;
     }
-    const vm = fromTg ? null : /^video:/i.exec(reply);                       // respuesta tipo video:nombre.mp4  (o  video:nombre.mp4 | texto)
+    const vm = fromTg || fromAI ? null : /^video:/i.exec(reply);                       // respuesta tipo video:nombre.mp4  (o  video:nombre.mp4 | texto)
     if (vm) {
       const rest = reply.slice(vm[0].length).trim();
       const [fileRaw, ...capParts] = rest.split('|');

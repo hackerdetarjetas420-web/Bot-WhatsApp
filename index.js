@@ -511,6 +511,15 @@ app.get('/s/:id', (req, res) => {
     ${A ? `<label>Archivo de conocimiento propio (opcional) — aísla la info de este número</label>
     <input name="knowledgeFile" value="${esc(c.knowledgeFile || '')}" placeholder="ej. kb-dental.txt (vacío = conocimiento general)">
     <hr>
+    <label class="chk"><input type="checkbox" name="historyEnabled" ${c.historyEnabled ? 'checked' : ''}> Guardar TODOS los mensajes en el historial (privados y grupos)</label>
+    <p><a href="/s/${s.id}/historial">Ver historial →</a></p>
+    <label class="chk"><input type="checkbox" name="claudeEnabled" ${c.claudeEnabled ? 'checked' : ''}> Que conteste Claude cuando el conocimiento no tenga la respuesta</label>
+    ${process.env.ANTHROPIC_API_KEY ? '' : '<p class="note">Falta poner <b>ANTHROPIC_API_KEY</b> en Render → Environment.</p>'}
+    <label>Instrucciones extra para Claude (opcional)</label>
+    <textarea name="claudePrompt" rows="3" placeholder="Ej. Habla de tú, invita siempre a agendar cita.">${esc(c.claudePrompt || '')}</textarea>
+    <label>Máximo de respuestas de Claude al día</label>
+    <input name="claudeDailyLimit" type="number" min="0" value="${c.claudeDailyLimit}">
+    <hr>
     <label><input type="checkbox" name="tgBridgeEnabled" ${c.tgBridgeEnabled ? 'checked' : ''}> Puente de Telegram: mandar el mensaje a un bot de Telegram y responder con lo que conteste</label>
     <label>Bot de Telegram destino (usuario, ej. @mibot)</label>
     <input name="tgBot" value="${esc(c.tgBot || '')}" placeholder="@mibot">
@@ -648,6 +657,10 @@ app.post('/s/:id/save', (req, res) => {
     c.telegramBridgeEnabled = b.telegramBridgeEnabled === 'on';
     c.telegramGroupJid = String(b.telegramGroupJid || '').endsWith('@g.us') ? String(b.telegramGroupJid) : '';
     c.knowledgeFile = String(b.knowledgeFile || '').trim();
+    c.historyEnabled = b.historyEnabled === 'on';
+    c.claudeEnabled = b.claudeEnabled === 'on';
+    c.claudePrompt = String(b.claudePrompt || '').trim().slice(0, 4000);
+    c.claudeDailyLimit = Math.max(0, Number(b.claudeDailyLimit) || 0);
     c.tgBridgeEnabled = b.tgBridgeEnabled === 'on';
     c.tgBot = String(b.tgBot || '').trim();
     c.tgCommand = String(b.tgCommand || '{texto}').trim() || '{texto}';
@@ -761,6 +774,26 @@ app.post('/tg/logout', adminOnly, async (req, res) => { await tgUser.logout(); r
 
 // ---- Conocimiento de cada número (lo edita el admin o el cliente dueño del número) ----
 const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 60 ? `hace ${Math.max(1, m)} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} día(s)`; };
+// ---- Historial completo (solo admin) ----
+app.get('/s/:id/historial', adminOnly, (req, res) => {
+  const s = get(req, res); if (!s) return;
+  const q = String(req.query.q || '').trim().slice(0, 100), low = q.toLowerCase();
+  const all = s.history.read();
+  const rows = (low ? all.filter(r => [r.text, r.name, r.chat, r.from].join(' ').toLowerCase().includes(low)) : all).slice(-200).reverse();
+  const gname = jid => s.groupList.find(g => g.id === jid)?.subject || jid.split('@')[0];
+  const when = t => new Date(t).toLocaleString('es-MX', { timeZone: 'America/Cancun', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const txt = rows.map(r => `[${when(r.at)}] ${gname(r.chat)} · ${r.me ? '🤖 Bot' : '👤 ' + (r.name || r.from.split('@')[0])}\n${r.kind ? '(' + r.kind + ') ' : ''}${r.text}`).join('\n\n');
+  res.send(page('Historial · ' + s.label, `${topBar(req)}
+  <p><a href="/s/${s.id}">← ${esc(s.label)}</a></p>
+  <h1>Historial</h1>${s.config.historyEnabled ? '' : '<p><span class="badge warn">El historial está apagado en este número</span></p>'}
+  <section><form method="get" action="/s/${s.id}/historial"><div class="row"><input name="q" value="${esc(q)}" placeholder="Buscar por texto, nombre o número"><button>Buscar</button></div></form>
+    <p><small>Últimos ${rows.length} mensajes, del más nuevo al más viejo.</small></p>
+    <div class="log">${esc(txt) || 'Sin mensajes todavía.'}</div>
+    <form method="post" action="/s/${s.id}/historial/clear" onsubmit="return confirm('¿Borrar todo el historial de este número? No se puede deshacer.')" style="margin-top:12px"><button class="danger">Borrar historial</button></form>
+  </section>`));
+});
+app.post('/s/:id/historial/clear', adminOnly, (req, res) => { const s = get(req, res); if (!s) return; s.history.clear(); s.log('Historial borrado.'); res.redirect('/s/' + s.id + '/historial'); });
+
 app.get('/s/:id/conocimiento', (req, res) => {
   const s = get(req, res); if (!s) return;
   const rules = s.config.autoReplyRules || [];
@@ -780,7 +813,7 @@ app.get('/s/:id/conocimiento', (req, res) => {
       <form method="post" action="/s/${s.id}/conocimiento/add">
         <input type="hidden" name="pendingId" value="${esc(p.id)}">
         <label>Palabras que la activan (separadas por coma)</label><input name="match" value="${esc(p.key)}" required>
-        <label>Respuesta</label><textarea name="reply" rows="3" required></textarea>
+        <label>Respuesta</label><textarea name="reply" rows="3" required>${esc(p.sug || '')}</textarea>${p.sug ? '<p><small>🤖 Esto contestó Claude. Revísalo o corrígelo, y toca Enseñar.</small></p>' : ''}
         <button>Enseñar</button>
       </form>
       <form method="post" action="/s/${s.id}/pendientes/${esc(p.id)}/ignore" style="margin-top:8px"><button class="ghost">Ignorar</button></form>
