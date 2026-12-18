@@ -4,6 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { Session, DAY, localNow, contactKey } = require('./session');
 const agenda = require('./agenda');
+const { CSS, icon, chevron, backIcon, signal } = require('./estilo');
 const respaldo = require('./respaldo');
 const { initBinCache } = require('./bin');
 const { startTelegramBridge } = require('./telegram');
@@ -39,7 +40,7 @@ app.use(express.urlencoded({ extended: true, limit: '30mb' }));
 app.get('/healthz', (req, res) => res.send('ok'));
 
 // Botón "Pagar": abre la pasarela del admin. Solo aparece si ya puso su enlace en /pagos.
-const payButton = () => pagos.link() ? `<a class="pay" href="${esc(pagos.link())}" target="_blank" rel="noopener">💳 Pagar</a>` : '';
+const payButton = () => pagos.link() ? `<a class="pay" href="${esc(pagos.link())}" target="_blank" rel="noopener">Pagar</a>` : '';
 
 // ---- Login por pasos ----
 // 1) Pide solo el número.  2a) Si ya tiene cuenta: pide su contraseña.
@@ -62,6 +63,7 @@ const loginPage = (step = 'numero', { msg = '', phone = '' } = {}) => {
       <button>Activar y entrar</button></form>`
   };
   return page('Entrar · Multi Bot', `<div class="auth">
+  ${signal('ok', 'mark')}
   <h1>${BRAND}</h1>
   <p class="tag">${step === 'activar' ? 'Activa tu número' : step === 'clave' ? 'Bienvenido de nuevo' : 'Entra con tu número'}</p>
   <section>
@@ -99,7 +101,7 @@ const activarPage = ({ msg = '', phone = '', loggedAs = '' } = {}) => page('Acti
       <label>Código de activación</label><input name="code" autocapitalize="characters" placeholder="ABCD-2345" required>
       <button>Agregar a mi cuenta</button>
     </form>
-    <p style="margin-top:14px"><a href="/">← Mis números</a></p>
+    <p style="margin-top:14px"><a href="/">Volver a mis números</a></p>
   </section>`);
 function activate(s, username, name) {
   const a = s.config.activation;
@@ -310,110 +312,39 @@ const get = (req, res) => {
 const ownerOptions = selected => `<option value="">— Solo yo (admin) —</option>` + users.list().map(u =>
   `<option value="${esc(u.username)}" ${selected === u.username ? 'selected' : ''}>${esc(u.name ? u.name + ' (' + u.username + ')' : u.username)}${u.active ? '' : ' · desactivado'}</option>`).join('');
 const selectStyle = '';
-const topBar = req => `<details class="top"><summary>☰ Menú${(req.isAdmin ? solicitudes.openCount() : solicitudes.unseen(req.user.username)) ? ' 🔴' : ''}</summary><nav>
-  <small>Sesión: <b>${esc(req.isAdmin ? 'admin' : showPhone(users.displayName(req.user.username)))}</b></small>
-  <a href="/">${req.isAdmin ? 'Todos los números' : 'Mis números'}</a>
-  ${req.isAdmin ? `<a href="/solicitudes">Solicitudes${solicitudes.openCount() ? ` (${solicitudes.openCount()})` : ''}</a><a href="/pagos">Pagos</a><a href="/respaldo">Respaldo</a><a href="/inventario">Inventario</a><a href="/usuarios">Usuarios</a>` : `<a href="/ayuda">Pedir ayuda${solicitudes.unseen(req.user.username) ? ' 🔴' : ''}</a><a href="/activar">Activar otro número</a>`}<a href="/cuenta">Mi contraseña</a>
-  <form method="post" action="/logout"><button class="ghost">Salir</button></form></nav></details>`;
+const topBar = req => {
+  const at = req.path || '/', n = req.isAdmin ? solicitudes.openCount() : solicitudes.unseen(req.user.username);
+  const tabs = req.isAdmin
+    ? [['/', 'lineas', 'Números'], ['/solicitudes', 'solicitudes', 'Solicitudes', n], ['/inventario', 'inventario', 'Inventario'], ['/mas', 'mas', 'Más']]
+    : [['/', 'lineas', 'Mis números'], ['/ayuda', 'ayuda', 'Ayuda', n], ['/mas', 'mas', 'Más']];
+  const current = tabs.find(([h]) => h === at)?.[0] || (at.startsWith('/s/') ? '/' : '/mas');
+  return `<nav class="bar" aria-label="Principal">${tabs.map(([h, ic, t, c]) => `<a href="${h}"${h === current ? ' class="on" aria-current="page"' : ''}>${icon(ic)}${t}${c ? `<span class="count">${c}</span>` : ''}</a>`).join('')}</nav>`;
+};
+const tileLink = (href, ic, name, info, count) => `<a class="tile" href="${href}"><span class="ic">${icon(ic)}</span><span class="tx"><b>${name}</b>${info ? `<small>${esc(info)}</small>` : ''}</span>${count ? `<span class="count">${count}</span>` : ''}${chevron}</a>`;
 
-function rentalBadge(s) {
-  if (!s.config.active) return '<span class="badge off">Pausado</span>';
-  if (!s.config.expiresAt) return '<span class="badge ok">Sin vencimiento</span>';
+// Estado de la línea: [color, texto]. Rojo solo si ya estaba vinculada y se cayó.
+function lineState(s) {
+  if (s.isConnected) return ['ok', 'Conectado'];
+  if (s.needsRelink) return ['bad', s.connection];
+  if (s.config.linkedAt) return ['bad', 'Desconectado'];
+  if (['Escanea el QR', 'Conectando'].includes(s.connection)) return ['warn', s.connection === 'Conectando' ? 'Conectando' : 'Por vincular'];
+  return ['off', 'Sin vincular'];
+}
+function rentalState(s) {
+  if (!s.config.active) return ['warn', 'Pausado'];
+  if (!s.config.expiresAt) return ['off', 'Sin vencimiento'];
   const d = s.daysLeft;
-  if (d <= 0) return '<span class="badge bad">Vencido</span>';
-  if (d <= 3) return `<span class="badge warn">Vence en ${d} día${d === 1 ? '' : 's'}</span>`;
-  return `<span class="badge ok">${d} días</span>`;
+  if (d <= 0) return ['bad', 'Renta vencida'];
+  if (d <= 3) return ['warn', `Vence en ${d} día${d === 1 ? '' : 's'}`];
+  return ['off', 'Vence ' + fmtDate(s.config.expiresAt)];
 }
-function connBadge(s) {
-  const cls = s.isConnected ? 'ok' : s.needsRelink ? 'bad' : s.connection === 'Escanea el QR' ? 'warn' : 'off';
-  return `<span class="badge ${cls}">${esc(s.connection)}</span>`;
-}
+const badge = ([cls, text]) => `<span class="badge ${cls}">${esc(text)}</span>`;
+const rentalBadge = s => badge(rentalState(s)), connBadge = s => badge(lineState(s));
 
-const CSS = `
-:root{color-scheme:dark;--bg:#050505;--gold:#E5141F;--gold-light:#FF2E3A;--red:#E5141F;--red-hi:#FF2E3A;--red-dark:#8A0A12;--text:#F4F4F5;--muted:#A3A3A8;--line:rgba(255,40,52,.42);--glow:0 0 16px rgba(255,20,35,.22);}
-*{box-sizing:border-box}
-html{min-height:100%;background:var(--bg);-webkit-text-size-adjust:100%;text-size-adjust:100%}
-body{font:15px/1.6 Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;background:transparent;color:var(--text);max-width:980px;margin:0 auto;padding:max(34px,calc(env(safe-area-inset-top) + 22px)) 20px max(60px,calc(env(safe-area-inset-bottom) + 30px));position:relative;}
-/* Fondo: negro con rayas diagonales rojas y brillo (fijo, también en iPhone) */
-body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:
-  linear-gradient(135deg,transparent 0 58%,rgba(255,25,40,.0) 58%,rgba(255,25,40,.55) 59.2%,rgba(255,25,40,0) 61% 100%),
-  linear-gradient(135deg,transparent 0 66%,rgba(255,25,40,.28) 67%,transparent 69.5% 100%),
-  linear-gradient(135deg,transparent 0 22%,rgba(255,25,40,.18) 23%,transparent 25.5% 100%),
-  linear-gradient(135deg,transparent 0 30%,rgba(255,25,40,.32) 31%,transparent 32.6% 100%),
-  radial-gradient(ellipse at 100% 0%,rgba(255,20,35,.20),transparent 45%),
-  radial-gradient(ellipse at 0% 100%,rgba(255,20,35,.16),transparent 45%),
-  #050505;}
-a{color:var(--red-hi);text-decoration:none}
-h1{color:#fff;font-size:clamp(26px,4.4vw,38px);font-weight:800;letter-spacing:.03em;line-height:1.15;margin:0 0 8px;padding:8px 0 6px;text-shadow:0 0 22px rgba(255,255,255,.12);}
-h1 .red{color:var(--red-hi);text-shadow:0 0 18px rgba(255,30,45,.55)}
-h2{font-size:18px;line-height:1.35;color:var(--red-hi);font-weight:750;margin:0 0 15px;text-shadow:0 0 14px rgba(255,30,45,.35)}
-body>p{color:var(--muted);margin:6px 0 16px;}
-section{background:linear-gradient(150deg,rgba(26,8,10,.92),rgba(10,10,10,.94));border:1px solid var(--line);padding:22px;border-radius:18px;margin:16px 0;box-shadow:var(--glow),inset 0 0 22px rgba(255,20,35,.06);backdrop-filter:blur(2px);}
-section>p{color:#CFCFD3}
-label{display:block;color:#EDEDEF;font-size:13px;font-weight:650;margin:12px 0 5px;}
-input,textarea,select{width:100%;padding:12px 14px;margin:7px 0 14px;background:#0A0A0A;color:var(--text);border:1px solid rgba(255,40,52,.55);border-radius:11px;font:inherit;outline:none;transition:border-color .2s,box-shadow .2s;}
-input:focus,textarea:focus,select:focus{border-color:var(--red-hi);box-shadow:0 0 0 3px rgba(255,30,45,.18),0 0 14px rgba(255,30,45,.25);background:#0E0708;}
-input::placeholder,textarea::placeholder{color:#6E6E73}
-input[type=checkbox]{width:auto;accent-color:var(--red);margin:0 8px 0 0}
-input[type=file]{padding:10px;color:var(--muted)}
-textarea{resize:vertical;min-height:90px}
-button{background:linear-gradient(180deg,#FF3540,#D10A16 60%,#A3060F);color:#140204;border:1px solid rgba(255,90,100,.7);padding:12px 19px;border-radius:11px;font-family:inherit;font-size:14px;font-weight:800;letter-spacing:.02em;cursor:pointer;box-shadow:0 0 18px rgba(255,20,35,.45),inset 0 1px 0 rgba(255,255,255,.25);}
-button:active{transform:translateY(1px)}
-button:disabled{opacity:.42;cursor:not-allowed;box-shadow:none}
-button.ghost{background:rgba(20,4,6,.6);color:var(--red-hi);border-color:var(--line);box-shadow:var(--glow)}
-button.danger{background:#120203;color:#FF5A63;border:1px solid #FF2E3A;box-shadow:0 0 12px rgba(255,20,35,.3)}
-button.warnb{background:rgba(20,4,6,.6);color:#fff;border:1px solid var(--red-hi);box-shadow:var(--glow)}
-form{margin:0}.inline{display:inline-block;margin:4px 6px 4px 0}
-small{color:var(--muted)}
-hr{border:0;border-top:1px solid var(--line)}
-.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-.row>input{flex:1;min-width:120px}
-.badge{display:inline-block;padding:3px 12px;border-radius:999px;font-size:12px;font-weight:700;border:1px solid}
-.badge.ok{color:var(--red-hi);border-color:var(--red-hi);background:rgba(255,30,45,.06)}
-.badge.warn{color:#fff;border-color:#FF5A63;background:linear-gradient(180deg,#F0202C,#B00710);box-shadow:0 0 12px rgba(255,20,35,.45)}
-.badge.bad{color:#fff;border-color:#FF8A90;background:#7A0610;box-shadow:0 0 10px rgba(255,20,35,.35)}
-.badge.off{color:var(--muted);border-color:#3A3A3E}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:14px 0}
-.stat{background:linear-gradient(150deg,rgba(28,8,10,.9),rgba(10,10,10,.92));border:1px solid var(--line);border-radius:16px;padding:14px 16px;box-shadow:var(--glow)}
-.stat b{display:block;font-size:28px;color:#fff;line-height:1.3}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
-.card{display:block;background:rgba(10,10,10,.75);border:1px solid rgba(255,40,52,.3);border-radius:14px;padding:14px;color:var(--text)}
-.card h3{margin:0 0 4px;font-size:17px;color:#fff}
-.card p{margin:4px 0;color:#CFCFD3;font-size:13px}
-.grps{margin:8px 0 16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;}
-.grp{display:flex;align-items:center;gap:10px;padding:11px 13px;background:rgba(10,10,10,.7);border:1px solid rgba(255,40,52,.3);border-radius:10px;color:#E8E8EA;margin:0;font-weight:500}
-.chk{display:flex;align-items:center;font-weight:500}
-.log{white-space:pre-wrap;font-size:12px;line-height:1.7;color:#D6D6DA;background:#080808;border:1px solid rgba(255,40,52,.3);border-radius:12px;padding:14px;max-height:280px;overflow:auto;}
-p[role=status]{padding:10px 12px;background:rgba(255,30,45,.08);border:1px solid var(--line);border-radius:10px;}
-.pay{display:flex;align-items:center;justify-content:center;min-height:50px;margin:12px 0;padding:12px 18px;border:1px solid rgba(255,90,100,.7);border-radius:11px;background:linear-gradient(180deg,#D10A16,#A3060F);color:#fff;font-size:16px;font-weight:800}
-.prod{display:flex;gap:14px;margin:10px 0}.prod img{width:96px;height:96px;object-fit:cover;border-radius:10px;flex:none}.prod>div{min-width:0}
-.days{display:grid;grid-template-columns:repeat(4,1fr)}
-table{width:100%;border-collapse:collapse}th,td{padding:10px 6px;border-bottom:1px solid var(--line);text-align:right}th:first-child,td:first-child{text-align:left}
-[hidden]{display:none!important}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin:10px 0 22px}
-.tile{display:flex;align-items:center;gap:14px;min-height:64px;padding:12px 16px;background:linear-gradient(150deg,rgba(26,8,10,.92),rgba(10,10,10,.94));border:1px solid var(--line);border-radius:14px;color:#fff}
-.tile .ic{font-size:24px;width:30px;text-align:center;flex:none}
-.tile span:nth-child(2){flex:1;min-width:0}
-.tile b,.tile small{display:block}.tile small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mt{margin:22px 0 0}
-.tabs{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 14px}
-.tabs a{padding:9px 14px;border:1px solid var(--line);border-radius:999px;color:#CFCFD3;font-size:13px;font-weight:650}
-.tabs a.on{background:var(--red-dark);color:#fff;border-color:var(--red-hi)}
-.top{margin:0 0 14px}.top summary{width:max-content;margin-left:auto;cursor:pointer;list-style:none;padding:9px 15px;border:1px solid var(--line);border-radius:11px;font-weight:700}
-.top summary::-webkit-details-marker{display:none}
-.top nav{display:grid;gap:2px;margin-top:8px;padding:12px 16px;border:1px solid var(--line);border-radius:14px;background:#0C0607}
-.top nav a{padding:11px 0;border-bottom:1px solid rgba(255,40,52,.18);color:#fff}.top nav form{margin-top:10px}
-section h3{font-size:15px;margin:18px 0 8px;color:#fff}
-summary::marker{color:var(--red-hi)}
-.auth{min-height:calc(100svh - 120px);display:flex;flex-direction:column;justify-content:center;max-width:440px;margin:0 auto;padding:10px 0 30px}
-.auth section{margin:22px 0 0}
-.auth .tag{color:var(--muted);margin:2px 0 0;font-size:15px}
-.auth .foot{color:#6E6E73;font-size:12px;text-align:center;margin-top:26px}
-input,textarea,select{font-size:16px}
-@media(max-width:600px){body{padding:max(30px,calc(env(safe-area-inset-top) + 18px)) 13px max(40px,calc(env(safe-area-inset-bottom) + 24px));font-size:14px;}h1{font-size:27px}section{padding:17px;border-radius:15px;margin:12px 0;}h2{font-size:17px}.grps,.cards{grid-template-columns:1fr}}`;
 
-const BRAND = 'ABSOLUTE DATA <span class="red">· Multi Bot</span>';
-const page = (title, body, refresh = 0) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover,interactive-widget=resizes-visual">${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<title>${esc(title)}</title><style>${CSS}</style>${body}</html>`;
+
+const BRAND = 'Absolute Data Multi Bot';
+const page = (title, body, refresh = 0) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover,interactive-widget=resizes-visual">${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<meta name="theme-color" content="#000000"><title>${esc(title)}</title><style>${CSS}</style>${body}</html>`;
 
 // ---- Panel principal ----
 app.get('/', (req, res) => {
@@ -422,20 +353,21 @@ app.get('/', (req, res) => {
   const connected = list.filter(s => s.isConnected).length;
   const soon = list.filter(s => s.config.active && s.daysLeft !== null && s.daysLeft > 0 && s.daysLeft <= 3).length;
   const expired = list.filter(s => s.expired).length;
-  const cards = list.map(s => `<a class="card" href="/s/${s.id}">
-      <h3>${esc(s.label)}</h3>
-      <p>${s.config.client ? 'Cliente: ' + esc(s.config.client) : '<small>Sin cliente</small>'}${s.config.phone ? ' · ' + esc(showPhone(s.config.phone)) : ''}</p>
-      ${req.isAdmin ? `<p><small>Usuario: ${s.config.owner ? esc(s.config.owner) + (users.exists(s.config.owner) ? '' : ' (ya no existe)') : 'solo admin'}</small></p>` : ''}
-      <p>${connBadge(s)} ${rentalBadge(s)}</p>
-      <p><small>Vence: ${fmtDate(s.config.expiresAt)} · ${s.config.groupJids.length} grupo(s)</small></p>
-      ${s.pending.length ? `<p><span class="badge warn">❓ ${s.pending.length} sin respuesta</span></p>` : ''}
-    </a>`).join('') || (req.isAdmin ? '<p>Todavía no tienes números. Agrega el primero abajo.</p>' : '<p>Todavía no tienes números asignados. Pídele al administrador que te asigne uno.</p>');
   const fallen = list.filter(s => s.config.downSince && !s.isConnected);
-  const fallenHtml = fallen.length ? `<p role="status">⚠️ Sin conexión: ${fallen.map(s => `<a href="/s/${s.id}?ver=conexion">${esc(s.label)}</a> (${ago(s.config.downSince)})`).join(', ')}</p>` : '';
+  const order = { bad: 0, warn: 1, ok: 2, off: 3 };
+  const lines = [...list].sort((a, b) => order[lineState(a)[0]] - order[lineState(b)[0]]).map(s => {
+    const [cls, text] = lineState(s), rent = rentalState(s), phone = s.config.phone ? showPhone(s.config.phone) : '';
+    const sub = [users.phoneKey(phone) !== users.phoneKey(s.label) ? phone : '', s.config.client || (req.isAdmin && s.config.owner ? users.displayName(s.config.owner) : '')].filter(x => x && x !== s.label).join(', ');
+    return `<a class="line" href="/s/${s.id}" data-q="${esc([s.label, s.config.phone, s.config.client, s.config.owner].join(' ').toLowerCase())}">${signal(cls)}<span class="tx"><b>${esc(s.label)}</b><small>${esc(sub || (req.isAdmin ? 'Sin cliente' : 'Toca para abrir'))}</small></span><span class="st"><span class="badge ${cls}">${esc(text)}</span><small${rent[0] === 'off' ? '' : ` class="badge ${rent[0]}"`}>${esc(rent[1])}</small></span>${chevron}</a>`; }).join('');
+  const pend = list.reduce((n, s) => n + s.pending.length, 0);
+  const summary = list.length > 1 ? `<ul class="sum"><li class="${connected ? 'ok' : ''}"><b>${connected}</b>Conectados</li><li class="${fallen.length ? 'bad' : ''}"><b>${list.length - connected}</b>Sin conexión</li><li class="${soon ? 'warn' : ''}"><b>${soon}</b>Por vencer</li><li class="${expired ? 'bad' : ''}"><b>${expired}</b>Vencidos</li></ul>` : '';
+  const finder = list.length > 6 ? `<input class="find" id="find" type="search" placeholder="Buscar número o cliente" aria-label="Buscar número o cliente">` : '';
+  const finderJs = list.length > 6 ? `<script>(function(){var f=document.getElementById('find'),l=document.querySelectorAll('.line');f.addEventListener('input',function(){var q=f.value.toLowerCase().trim(),d=q.replace(/\\D/g,'');l.forEach(function(x){var t=x.dataset.q;x.hidden=!(t.indexOf(q)>-1||(d.length>2&&t.replace(/\\D/g,'').indexOf(d)>-1));});});})();</script>` : '';
+  const lineList = list.length ? finder + `<div class="lines">${lines}</div>` + finderJs : '';
+  const fallenHtml = fallen.map(s => `<div class="alert"><div><b>${esc(s.label)} no está contestando</b><small>Sin conexión ${ago(s.config.downSince)}</small></div><a class="btn" href="/s/${s.id}?ver=conexion">Conectar</a></div>`).slice(0, 3).join('') + (fallen.length > 3 ? `<p>Y ${fallen.length - 3} más sin conexión.</p>` : '');
   if (!req.isAdmin) return res.send(page('Multi Bot', `${topBar(req)}
-  <h1>${BRAND}</h1><p>Tus números de WhatsApp.</p>${fallenHtml}
-  <div class="stats"><div class="stat"><b>${list.length}</b>Números</div><div class="stat"><b>${connected}</b>Conectados</div><div class="stat"><b>${soon}</b>Por vencer (≤3 días)</div><div class="stat"><b>${expired}</b>Vencidos</div></div>
-  <section><h2>Mis números</h2><div class="cards">${cards}</div></section>`));
+  <p class="brand">${BRAND}</p><h1>Mis números</h1>${fallenHtml}${summary}
+  ${lineList || '<section><h2>Todavía no tienes números</h2><p>Si ya compraste uno, actívalo con el código que te dieron.</p><a class="btn" href="/activar">Activar un número</a></section>'}`));
   const tgMsg = req.query.tg ? `<p class="note">${esc(String(req.query.tg))}</p>` : '';
   const tgReady = tgUser.ready();
   const tgBox = `<section><h2>Puente de Telegram (cuenta de usuario)</h2>
@@ -456,7 +388,7 @@ app.get('/', (req, res) => {
     <p><small>Esto conecta UNA cuenta de Telegram que el bot usa para consultar a tu bot de Telegram. Luego, en cada número, activa el puente y pon el bot destino.</small></p>
   </section>`;
   if (req.query.ver === 'agregar' || req.query.ver === 'telegram') return res.send(page('Multi Bot', `${topBar(req)}
-  <p><a href="/">← Todos los números</a></p>
+  <a class="back" href="/">${backIcon}Todos los números</a>
   ${req.query.ver === 'agregar' ? `<section><h2>Agregar número</h2><p><small>Para vender eSIMs con código de acceso usa <a href="/inventario">Inventario</a>.</small></p>
     <form method="post" action="/sessions">
       <label>Nombre (para identificarlo)</label><input name="name" placeholder="Ej. eSIM 01" required>
@@ -469,13 +401,18 @@ app.get('/', (req, res) => {
     <p><small>Después de crearlo, escanea el QR con el teléfono de ese número (WhatsApp → Dispositivos vinculados).</small></p>
   </section>` : tgBox}`));
   res.send(page('Multi Bot', `${topBar(req)}
-  <h1>${BRAND}</h1><p>Todos tus números de WhatsApp en un solo panel.</p>${fallenHtml}
-  <div class="stats"><div class="stat"><b>${list.length}</b>Números</div><div class="stat"><b>${connected}</b>Conectados</div><div class="stat"><b>${soon}</b>Por vencer (≤3 días)</div><div class="stat"><b>${expired}</b>Vencidos</div><a class="stat" href="/inventario" style="color:inherit"><b>${stock}</b>En inventario</a></div>
-  ${adminSender() ? '' : '<p role="status">📵 No tienes un número propio conectado, así que no saldrán los avisos de renta, desconexión y solicitudes.</p>'}
-  <section><h2>Mis números</h2><div class="cards">${cards}</div></section>
-  <nav class="tiles"><a class="tile" href="/?ver=agregar"><span class="ic">➕</span><span><b>Agregar número</b><small>Conectar un WhatsApp nuevo</small></span></a>
-  <a class="tile" href="/?ver=telegram"><span class="ic">✈️</span><span><b>Telegram</b><small>${esc(tgUser.status())}</small></span></a></nav>`));
+  <p class="brand">${BRAND}</p><div class="head"><h1>Números</h1><a class="btn" href="/?ver=agregar">Agregar</a></div>${fallenHtml}${summary}
+  ${lineList || '<section><h2>Agrega tu primer número</h2><p>Conéctalo a tu WhatsApp o véndelo con código desde Inventario.</p></section>'}
+  <div class="tiles" style="margin-top:16px">${tileLink('/inventario', 'inventario', 'En inventario', stock ? stock + ' por vender' : 'Sin números por vender')}${pend ? `<div class="tile"><span class="ic">${icon('pendientes')}</span><span class="tx"><b>Preguntas sin contestar</b><small>Abre cada número para enseñarle</small></span><span class="count">${pend}</span></div>` : ''}</div>
+  ${adminSender() ? '' : '<p>Conecta un número tuyo (sin cliente asignado) para que salgan los avisos de renta, desconexión y solicitudes.</p>'}`));
 });
+
+app.get('/mas', (req, res) => res.send(page('Más · Multi Bot', `${topBar(req)}
+  <h1>Más</h1><p>Entraste como ${esc(req.isAdmin ? 'admin' : showPhone(users.displayName(req.user.username)))}</p>
+  ${req.isAdmin ? `<h2 class="mt">Negocio</h2><div class="tiles">${tileLink('/pagos', 'pagos', 'Pagos', pagos.link() ? 'Botón Pagar activo' : 'Falta tu enlace de cobro')}${tileLink('/usuarios', 'grupos', 'Usuarios', users.userCount() + ' con acceso')}</div>
+  <h2 class="mt">Sistema</h2><div class="tiles">${tileLink('/?ver=telegram', 'telegram', 'Telegram', tgUser.status())}${tileLink('/respaldo', 'respaldo', 'Respaldo', 'Descargar o restaurar tus datos')}${tileLink('/cuenta', 'clave', 'Mi contraseña')}</div>`
+    : `<div class="tiles">${tileLink('/activar', 'agregar', 'Activar otro número', 'Con el código que te dieron')}${tileLink('/cuenta', 'clave', 'Mi contraseña')}</div>`}
+  <form method="post" action="/logout" style="margin-top:8px"><button class="ghost">Cerrar sesión</button></form>`)));
 
 const cleanOwner = v => { const u = String(v || '').trim().toLowerCase(); return users.exists(u) ? u : ''; };
 
@@ -547,10 +484,10 @@ app.get('/s/:id', (req, res) => {
   const DAYS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
   const fmtTime = ms => new Date(ms).toLocaleString('es-MX', { timeZone: 'America/Cancun', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
   const VIEWS = {
-    configurar: { icon: '🏪', name: 'Configura tu bot', info: () => c.profile ? 'Contesta como ' + (c.profile.negocio || s.label) : 'Empieza aquí: datos de tu negocio', href: `/s/${s.id}/configurar` },
-    conocimiento: { icon: '📚', name: 'Enseñarle respuestas', info: () => (c.autoReplyRules || []).length + ' respuestas guardadas', href: `/s/${s.id}/conocimiento` },
-    pendientes: { icon: '❓', name: 'Preguntas sin contestar', info: () => s.pending.length ? s.pending.length + ' por enseñar' : 'Nada pendiente', href: `/s/${s.id}/conocimiento?ver=pendientes` },
-    respuestas: { icon: '💬', name: 'Respuestas automáticas', info: () => on(c.autoReplyEnabled), html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="respuestas"><section><h2>Respuestas automáticas</h2>
+    configurar: { name: 'Configura tu bot', info: () => c.profile ? 'Contesta como ' + (c.profile.negocio || s.label) : 'Empieza aquí: datos de tu negocio', href: `/s/${s.id}/configurar` },
+    conocimiento: { name: 'Enseñarle respuestas', info: () => (c.autoReplyRules || []).length + ' respuestas guardadas', href: `/s/${s.id}/conocimiento` },
+    pendientes: { name: 'Preguntas sin contestar', info: () => s.pending.length ? s.pending.length + ' por enseñar' : 'Nada pendiente', href: `/s/${s.id}/conocimiento?ver=pendientes` },
+    respuestas: { name: 'Respuestas automáticas', info: () => on(c.autoReplyEnabled), html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="respuestas"><section><h2>Respuestas automáticas</h2>
     <p><small>El bot responde solo a los clientes que te escriben al privado de este número.</small></p>
     <label class="chk"><input type="checkbox" name="autoReplyEnabled" ${c.autoReplyEnabled ? 'checked' : ''}> Activar respuestas automáticas</label>
     <label>Mensaje de bienvenida (la primera vez que escriben)</label>
@@ -566,7 +503,7 @@ app.get('/s/:id', (req, res) => {
     <label>Instrucciones para la IA (opcional: tono, giro del negocio, datos que debe saber)</label>
     <textarea name="aiPrompt" rows="3" maxlength="2000" placeholder="Somos una pizzería en Cancún. Solo entrega a domicilio.">${esc(c.aiPrompt || '')}</textarea>
     <button>Guardar</button></section></form>` },
-    respeto: { icon: '🙅', name: 'Filtro de groserías', info: () => on(c.respectEnabled !== false), html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="respeto"><section><h2>Filtro de groserías</h2>
+    respeto: { name: 'Filtro de groserías', info: () => on(c.respectEnabled !== false), html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="respeto"><section><h2>Filtro de groserías</h2>
     <p><small>Qué hace el bot cuando un cliente le escribe con insultos.</small></p>
     <label class="chk"><input type="checkbox" name="respectEnabled" ${c.respectEnabled !== false ? 'checked' : ''}> Pedir respeto cuando el cliente escribe groserías</label>
     <label>Mensaje para pedir respeto</label>
@@ -574,7 +511,7 @@ app.get('/s/:id', (req, res) => {
     <label>Groserías extra (separadas por coma)</label>
     <input name="rudeWords" value="${esc((c.rudeWords || []).join(', '))}">
     <button>Guardar</button></section></form>` },
-    persona: { icon: '🙋', name: 'Pasar a una persona', info: () => { const n = s.pausedList().length; return n ? n + (n === 1 ? ' chat en pausa' : ' chats en pausa') : on(c.handoffEnabled); }, html: () => `
+    persona: { name: 'Pasar a una persona', info: () => { const n = s.pausedList().length; return n ? n + (n === 1 ? ' chat en pausa' : ' chats en pausa') : on(c.handoffEnabled); }, html: () => `
   ${s.pausedList().length ? `<section><h2>Chats que atiendes tú</h2><p><small>El bot no contesta en estos chats hasta la hora indicada.</small></p>${s.pausedList().map(x => `<div class="card" style="margin:8px 0"><p><b>${x.who ? esc(showPhone(x.who)) : 'Cliente'}</b> · ${esc(x.why)}<br><small>Hasta ${fmtTime(x.until)}</small></p>
     <form method="post" action="/s/${s.id}/pausas/${esc(x.group)}/quitar"><button class="ghost">Que vuelva el bot</button></form></div>`).join('')}</section>` : ''}
   <form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="persona"><section><h2>Pasar a una persona</h2>
@@ -586,7 +523,7 @@ app.get('/s/:id', (req, res) => {
     <label>Tu WhatsApp personal para recibir avisos (distinto al del bot)</label><input name="notifyNumber" inputmode="tel" value="${esc(c.notifyNumber)}" placeholder="998 123 4567">
     <p><small>Ahí te llegan los clientes que piden una persona, las citas, los pedidos y los avisos de tu renta.</small></p>
     <button>Guardar</button></section></form>` },
-    agenda: { icon: '🗓️', name: 'Citas y pedidos', info: () => { const n = s.bookings.filter(x => x.status === 'nuevo').length; return n ? n + ' por confirmar' : on(c.bookingEnabled); }, html: () => `
+    agenda: { name: 'Citas y pedidos', info: () => { const n = s.bookings.filter(x => x.status === 'nuevo').length; return n ? n + ' por confirmar' : on(c.bookingEnabled); }, html: () => `
   <form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="agenda"><section><h2>Citas y pedidos</h2>
     <p><small>El bot pregunta los datos, los confirma con el cliente y te los deja aquí.</small></p>
     <label class="chk"><input type="checkbox" name="bookingEnabled" ${c.bookingEnabled ? 'checked' : ''}> Que el bot tome:</label>
@@ -598,9 +535,9 @@ app.get('/s/:id', (req, res) => {
     <p><span class="badge ${x.status === 'nuevo' ? 'warn' : x.status === 'confirmado' ? 'ok' : 'off'}">${{ nuevo: 'Por confirmar', confirmado: 'Confirmado', cancelado: 'Cancelado' }[x.status] || ''}</span> <small>${x.type === 'cita' ? 'Cita' : 'Pedido'} · ${fmtTime(x.at)}</small></p>
     <div class="log">${esc(agenda.summary(x.type, x))}</div>
     ${x.phone ? `<p><a href="${esc(waLink(x.phone, ''))}" target="_blank" rel="noopener">Escribirle a ${esc(showPhone(x.phone))}</a></p>` : ''}
-    ${x.status === 'nuevo' ? `<div class="row"><form method="post" action="/s/${s.id}/citas/${esc(x.id)}/confirmado"><button>Confirmar y avisarle</button></form>
+    ${x.status === 'nuevo' ? `<div class="row"><form method="post" action="/s/${s.id}/citas/${esc(x.id)}/confirmado"><button>Confirmar</button></form>
     <form method="post" action="/s/${s.id}/citas/${esc(x.id)}/cancelado" onsubmit="return confirm('¿Cancelar y avisarle al cliente?')"><button class="ghost">No se puede</button></form></div>` : ''}</div>`).join('') || '<p><small>Todavía no hay citas ni pedidos.</small></p>'}</section>` },
-    catalogo: { icon: '📸', name: 'Catálogo con fotos', info: () => s.catalog.length + (s.catalog.length === 1 ? ' producto' : ' productos'), html: () => `<section><h2>Agregar producto</h2>
+    catalogo: { name: 'Catálogo con fotos', info: () => s.catalog.length + (s.catalog.length === 1 ? ' producto' : ' productos'), html: () => `<section><h2>Agregar producto</h2>
     <form method="post" action="/s/${s.id}/catalogo"><label>Nombre</label><input name="name" maxlength="60" required placeholder="Pizza hawaiana">
     <label>Precio</label><input name="price" maxlength="40" placeholder="$180">
     <label>Descripción (opcional)</label><textarea name="desc" rows="2" maxlength="500"></textarea>
@@ -614,12 +551,12 @@ app.get('/s/:id', (req, res) => {
       var u=URL.createObjectURL(x),m=new Image();m.onload=function(){var k=Math.min(1,1280/Math.max(m.width,m.height)),c=document.createElement('canvas');c.width=Math.round(m.width*k);c.height=Math.round(m.height*k);
         var g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(m,0,0,c.width,c.height);d.value=c.toDataURL('image/jpeg',.82);URL.revokeObjectURL(u);i.textContent='Foto lista.';b.disabled=false;};
       m.onerror=function(){i.textContent='No se pudo leer esa foto. Prueba con otra.';f.value='';b.disabled=false;};m.src=u;});})();</script>` },
-    resumen: { icon: '📊', name: 'Resumen', info: () => s.totals(7).answered + ' mensajes contestados en 7 días', html: () => { const a = s.totals(7), m = s.totals(30); return `<section><h2>Cómo va tu bot</h2>
+    resumen: { name: 'Resumen', info: () => s.totals(7).answered + ' mensajes contestados en 7 días', html: () => { const a = s.totals(7), m = s.totals(30); return `<section><h2>Cómo va tu bot</h2>
     <div class="tablewrap"><table><tr><th></th><th>7 días</th><th>30 días</th></tr>${[['Mensajes contestados', 'answered'], ['Contestados con IA', 'ai'], ['Preguntas que no supo', 'unknown'], ['Pasados a una persona', 'human'], ['Citas y pedidos', 'bookings']].map(([t, k]) => `<tr><td>${t}</td><td>${a[k]}</td><td>${m[k]}</td></tr>`).join('')}</table></div></section>
   <form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="resumen"><section><h2>Resumen semanal</h2>
     <label class="chk"><input type="checkbox" name="weeklyEnabled" ${c.weeklyEnabled ? 'checked' : ''}> Mandármelo por WhatsApp cada lunes</label>
     ${s.ownerPhone ? '' : `<p role="status">Para recibirlo, <a href="/s/${s.id}?ver=persona">pon tu número personal</a>.</p>`}<button>Guardar</button></section></form>`; } },
-    grupos: { icon: '👥', name: 'Elegir grupos', info: () => c.groupJids.length + (c.groupJids.length === 1 ? ' grupo elegido' : ' grupos elegidos'), html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="grupos"><section><h2>Elegir grupos</h2>
+    grupos: { name: 'Elegir grupos', info: () => c.groupJids.length + (c.groupJids.length === 1 ? ' grupo elegido' : ' grupos elegidos'), html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="grupos"><section><h2>Elegir grupos</h2>
     <p><small>Marca los grupos donde este número enviará avisos y moderará.</small></p>
     <div class="grps">${groups}</div>
     <label class="chk"><input type="checkbox" name="enabled" ${c.enabled ? 'checked' : ''}> Avisos y moderación activos</label>
@@ -627,7 +564,7 @@ app.get('/s/:id', (req, res) => {
     <label>En grupos: respuesta corta cuando lo mencionan sin una pregunta clara</label>
     <input name="autoReplyGroupHint" value="${esc(c.autoReplyGroupHint)}">
     <button>Guardar</button></section></form>` },
-    avisos: { icon: '⏰', name: 'Programar mensajes', info: () => [c.schedules.length ? c.schedules.length + ' programados' : '', c.enabled && c.groupJids.length && c.scheduledMessage ? 'repite cada ' + c.intervalMinutes + ' min' : ''].filter(Boolean).join(' · ') || 'Sin mensajes', html: () => `<section><h2>Programar por día y hora</h2>
+    avisos: { name: 'Programar mensajes', info: () => [c.schedules.length ? c.schedules.length + ' programados' : '', c.enabled && c.groupJids.length && c.scheduledMessage ? 'repite cada ' + c.intervalMinutes + ' min' : ''].filter(Boolean).join(' · ') || 'Sin mensajes', html: () => `<section><h2>Programar por día y hora</h2>
     ${c.groupJids.length ? '' : `<p role="status">Primero <a href="/s/${s.id}?ver=grupos">elige tus grupos</a>.</p>`}
     ${c.enabled ? '' : `<p role="status">Los avisos están apagados. Se encienden en <a href="/s/${s.id}?ver=grupos">Elegir grupos</a>.</p>`}
     ${c.schedules.map(x => `<div class="card" style="margin:8px 0"><p><b>${x.date ? esc(x.date.split('-').reverse().join('/')) : x.days.length === 7 ? 'Todos los días' : x.days.map(d => DAYS[d]).join(', ')} · ${esc(x.time)}</b>${x.missed ? ` <span class="badge warn">No salió el ${esc(x.missed.split('-').reverse().join('/'))}</span>` : ''}</p><div class="log">${esc(x.text)}</div>
@@ -646,7 +583,7 @@ app.get('/s/:id', (req, res) => {
     <label>Intervalo de avisos (minutos)</label><input name="intervalMinutes" type="number" min="1" value="${c.intervalMinutes}">
     <label>Mensaje automático</label><textarea name="scheduledMessage" rows="3">${esc(c.scheduledMessage)}</textarea>
     <button>Guardar</button></section></form>` },
-    moderacion: { icon: '🛡️', name: 'Moderación', info: () => c.enabled && c.groupJids.length ? 'Activada' : 'Apagada', html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="moderacion"><section><h2>Moderación</h2>
+    moderacion: { name: 'Moderación', info: () => c.enabled && c.groupJids.length ? 'Activada' : 'Apagada', html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="moderacion"><section><h2>Moderación</h2>
     <p><small>El bot borra el mensaje, advierte y, si insisten, expulsa. Necesita ser administrador del grupo.</small></p>
     ${c.groupJids.length ? '' : `<p role="status">Primero <a href="/s/${s.id}?ver=grupos">elige tus grupos</a>.</p>`}
     ${c.enabled ? '' : `<p role="status">Los avisos y la moderación están apagados. Se encienden en <a href="/s/${s.id}?ver=grupos">Elegir grupos</a>.</p>`}
@@ -660,7 +597,7 @@ app.get('/s/:id', (req, res) => {
     <textarea name="kickMessage" rows="6">${esc(c.kickMessage)}</textarea>
     <label class="chk"><input type="checkbox" name="binCommandEnabled" ${c.binCommandEnabled ? 'checked' : ''}> Comando .bin activo (ej. “.bin 457173”: banco, marca, tipo y país)</label>
     <button>Guardar</button></section></form>` },
-    contactos: { icon: '📣', name: 'Mensaje a contactos', info: () => bActive ? bStatus + ' ' + b.sent + ' de ' + b.total : bStatus, html: () => `<section><h2>Mensaje a contactos</h2>
+    contactos: { name: 'Mensaje a contactos', info: () => bActive ? bStatus + ' ' + b.sent + ' de ' + b.total : bStatus, html: () => `<section><h2>Mensaje a contactos</h2>
     <p>Estado: <b>${bStatus}</b> · Enviados: ${b.sent} de ${b.total} · Pendientes: ${b.queue.length} · Sin WhatsApp: ${b.notOnWhatsApp} · Dados de baja: ${b.optedOut || 0} · Fallidos: ${b.failed} · Hoy: ${b.sentToday}/${c.broadcastDailyLimit}</p>
     ${b.lastError ? `<p><small>Último error: ${esc(b.lastError)}</small></p>` : ''}
     ${b.media ? `<p><small>Adjunto: ${esc(b.media.name)}</small></p>` : ''}
@@ -720,7 +657,7 @@ app.get('/s/:id', (req, res) => {
     })();
     </script>`}
   </section>` },
-    historial: { icon: '🗂️', name: 'Historial', info: () => 'Mensajes contestados y actividad', html: () => `<section><h2>Registro de mensajes</h2>
+    historial: { name: 'Historial', info: () => 'Mensajes contestados y actividad', html: () => `<section><h2>Registro de mensajes</h2>
     <p><small>Lo que te preguntan los clientes y lo que contestó el bot. Útil para ver qué conviene responder mejor.</small></p>
     ${(s.msgLog && s.msgLog.length)
       ? `<div class="log">${esc(s.msgLog.slice(0, 40).map(x => '[' + new Date(x.at).toLocaleString('es-MX', { timeZone: 'America/Cancun', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + '] +' + x.who + '\n❓ ' + x.q + '\n💬 ' + x.a).join('\n\n──────────\n\n'))}</div>
@@ -728,17 +665,17 @@ app.get('/s/:id', (req, res) => {
       : '<p><small>Todavía no hay mensajes registrados. Aparecerán aquí cuando el bot empiece a responder.</small></p>'}
   </section>
   <section><h2>Actividad reciente</h2><div class="log">${esc(s.logs.join('\n')) || 'Sin actividad todavía.'}</div></section>` },
-    conexion: { icon: '🔗', name: 'Conexión', info: () => s.connection, html: () => `<section><h2>Conexión</h2>${conn}
+    conexion: { name: 'Conexión', info: () => s.connection, html: () => `<section><h2>Conexión</h2>${conn}
     ${s.isConnected || s.needsRelink || s.registered ? `    <form method="post" action="/s/${s.id}/reset" onsubmit="return confirm('¿Desvincular este número y conectar otro? Se conservan grupos, reglas y la renta.')" style="margin-top:12px"><button class="warnb">Desvincular y conectar otro número</button></form>
     <p><small>Úsalo si banean el número o cambias de eSIM. Luego agrega el número nuevo a los grupos y hazlo administrador.</small></p>` : ''}
   </section>` },
-    perfil: { icon: '📝', name: 'Descripción del perfil', info: () => c.profileStatus || 'Sin descripción', html: () => `<section><h2>Descripción del perfil</h2>
+    perfil: { name: 'Descripción del perfil', info: () => c.profileStatus || 'Sin descripción', html: () => `<section><h2>Descripción del perfil</h2>
     <form method="post" action="/s/${s.id}/profile"><label>“Info” del número (máx. 139 caracteres)</label>
     <input name="profileStatus" maxlength="139" value="${esc(c.profileStatus)}"><button>Guardar y aplicar</button></form>
   </section>` },
-    renta: { icon: '📅', name: 'Renta', info: () => c.expiresAt ? 'Vence: ' + fmtDate(c.expiresAt) : 'Sin vencimiento', html: () => `<section><h2>Renta</h2>
+    renta: { name: 'Renta', info: () => c.expiresAt ? 'Vence: ' + fmtDate(c.expiresAt) : 'Sin vencimiento', html: () => `<section><h2>Renta</h2>
     <p>Vence: <b>${fmtDate(c.expiresAt)}</b>${s.daysLeft !== null ? ` (${s.daysLeft > 0 ? 'faltan ' + s.daysLeft + ' días' : 'vencido'})` : ''}</p>
-    ${!A ? '<p><small>Para renovar o pausar este número, contacta al administrador.</small></p>' + (pagos.link() ? payButton() + `<p><a href="/ayuda?numero=${s.id}&tipo=renta">¿Ya pagaste? Avísanos para renovar →</a></p>` : '') : `
+    ${!A ? '<p><small>Para renovar o pausar este número, contacta al administrador.</small></p>' + (pagos.link() ? payButton() + `<p><a href="/ayuda?numero=${s.id}&tipo=renta">¿Ya pagaste? Avísanos para renovar</a></p>` : '') : `
     <form method="post" action="/s/${s.id}/extend" class="inline"><input type="hidden" name="days" value="30"><button>+30 días</button></form>
     <form method="post" action="/s/${s.id}/extend" class="inline"><input type="hidden" name="days" value="7"><button class="ghost">+7 días</button></form>
     <form method="post" action="/s/${s.id}/toggle" class="inline"><button class="ghost">${c.active ? 'Pausar número' : 'Reactivar número'}</button></form>
@@ -751,8 +688,8 @@ app.get('/s/:id', (req, res) => {
       <button>Guardar renta</button>
     </form>`}
   </section>` },
-    ayuda: { icon: '🙋', name: 'Pedir ayuda', info: () => 'Escríbenos directo', href: `/ayuda?numero=${s.id}` },
-    avanzado: { icon: '⚙️', name: 'Opciones avanzadas', info: () => 'Conocimiento y Telegram', html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="avanzado"><section><h2>Opciones avanzadas</h2>
+    ayuda: { name: 'Pedir ayuda', info: () => 'Escríbenos directo', href: `/ayuda?numero=${s.id}` },
+    avanzado: { name: 'Opciones avanzadas', info: () => 'Conocimiento y Telegram', html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="avanzado"><section><h2>Opciones avanzadas</h2>
     <p><small>Solo tú (admin) ves esta parte.</small></p>
     <h3>Conocimiento</h3>
     <label>Archivo de conocimiento propio (opcional) — aísla la info de este número</label>
@@ -780,7 +717,7 @@ app.get('/s/:id', (req, res) => {
     <input name="tgWaitWords" value="${esc(c.tgWaitWords || '')}" placeholder="procesando, iniciando, consultando">
     <p><small>Requiere haber iniciado sesión de Telegram en <a href="/?ver=telegram">Telegram</a>.</small></p>
     <button>Guardar</button></section></form>` },
-    eliminar: { icon: '🗑️', name: 'Eliminar número', info: () => 'Borrarlo del bot', html: () => `<section><h2>Eliminar número</h2>
+    eliminar: { name: 'Eliminar número', info: () => 'Borrarlo del bot', html: () => `<section><h2>Eliminar número</h2>
     <p><small>Desvincula el número y borra su configuración del bot. No se puede deshacer.</small></p>
     <form method="post" action="/s/${s.id}/delete" onsubmit="return confirm('¿Eliminar ${esc(s.label).replace(/'/g, '')} del bot? No se puede deshacer.')"><button class="danger">Eliminar número</button></form>
   </section>` },
@@ -797,17 +734,16 @@ app.get('/s/:id', (req, res) => {
   const view = allowed.has(ver) && Object.hasOwn(VIEWS, ver) && VIEWS[ver].html ? VIEWS[ver] : null;
   if (inStock(s) && ver && !['renta', 'eliminar'].includes(ver)) return res.redirect('/s/' + s.id);
   if (view) return res.send(page(view.name + ' · ' + s.label, `${topBar(req)}
-  <p><a href="/s/${s.id}">← Menú de ${esc(s.label)}</a></p>
+  <a class="back" href="/s/${s.id}">${backIcon}Menú de ${esc(s.label)}</a>
   ${req.query.ok ? '<p role="status">✅ Guardado.</p>' : ''}${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
   ${view.html()}`, ver === 'conexion' && waiting ? 20 : 0));
-  const tile = k => { const v = VIEWS[k]; return `<a class="tile" href="${v.href || `/s/${s.id}?ver=${k}`}"><span class="ic">${v.icon}</span><span><b>${v.name}</b><small>${esc(v.info())}</small></span>${k === 'pendientes' && s.pending.length ? `<span class="badge warn">${s.pending.length}</span>` : ''}</a>`; };
+  const tile = k => { const v = VIEWS[k]; const n = k === 'pendientes' ? s.pending.length : k === 'agenda' ? s.bookings.filter(x => x.status === 'nuevo').length : 0; return tileLink(v.href || `/s/${s.id}?ver=${k}`, k, v.name, v.info(), n); };
   const menu = inStock(s) ? [['Este número', ['renta', 'eliminar']]] : MENU;
   res.send(page(s.label, `${topBar(req)}
-  <p><a href="/">← ${A ? 'Todos los números' : 'Mis números'}</a></p>
-  <h1>${esc(s.label)}</h1>
-  <p>${connBadge(s)} ${rentalBadge(s)} ${c.client ? '· ' + esc(c.client) : ''}</p>
+  <a class="back" href="/">${backIcon}${A ? 'Todos los números' : 'Mis números'}</a>
+  <div class="line-head">${signal(lineState(s)[0])}<div><h1>${esc(s.label)}</h1>${connBadge(s)}${rentalBadge(s)}</div></div>
   ${req.query.bienvenida ? `<p role="status">🎉 ¡Listo! Tu número quedó activado${c.expiresAt ? ' hasta el <b>' + fmtDate(c.expiresAt) + '</b>' : ''}. Sigue estos dos pasos: <a href="/s/${s.id}?ver=conexion">1. Vincula tu WhatsApp</a> y <a href="/s/${s.id}/configurar">2. Configura tu bot</a>.</p>`
-    : !inStock(s) && !s.isConnected ? `<p role="status">🔌 Este número no está conectado a WhatsApp. <a href="/s/${s.id}?ver=conexion">Conectar →</a></p>` : ''}
+    : !inStock(s) && !s.isConnected ? `<div class="alert"><div><b>Este bot no está contestando</b><small>Falta vincularlo a WhatsApp</small></div><a class="btn" href="/s/${s.id}?ver=conexion">Conectar</a></div>` : ''}
   ${inStock(s) ? `<p role="status">📦 En inventario: código <b>${esc(c.activation.code)}</b>. Se conecta cuando el cliente lo active.</p>` : ''}
   ${!s.rentalOk ? `<p role="status">⏸️ Este número está ${c.active ? 'vencido' : 'pausado'}: no contesta, no envía avisos, no modera y no manda mensajes a contactos. Sigue conectado para que al renovar funcione al instante.</p>` : ''}
   ${A || inStock(s) ? '' : payButton()}
@@ -1007,11 +943,11 @@ app.post('/tg/logout', adminOnly, async (req, res) => { await tgUser.logout(); r
 
 // ---- Respaldo de datos (solo admin) ----
 app.get('/respaldo', adminOnly, (req, res) => res.send(page('Respaldo · Multi Bot', `${topBar(req)}
-  <p><a href="/">← Todos los números</a></p><h1>Respaldo</h1><p>Guarda una copia de tus datos. GitHub solo guarda el código.</p>
+  <a class="back" href="/">${backIcon}Todos los números</a><h1>Respaldo</h1><p>Guarda una copia de tus datos. GitHub solo guarda el código.</p>
   ${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
   <section><h2>Descargar</h2><p>Incluye números, respuestas, usuarios, citas, catálogo, historial y solicitudes. No incluye las sesiones de WhatsApp.</p>
     <p><small>Trae datos privados de tus clientes: guárdalo en un lugar seguro y no lo subas a GitHub. Si no baja desde la app, abre el panel en Chrome.</small></p>
-    <a class="pay" href="/respaldo/descargar" download>⬇️ Descargar respaldo</a></section>
+    <a class="pay" href="/respaldo/descargar" download>Descargar respaldo</a></section>
   <section><h2>Restaurar</h2><p><small>Reemplaza los datos de los números y usuarios que vienen en el archivo. El panel se reinicia y tarda cerca de un minuto.</small></p>
     <label for="rf">Archivo de respaldo</label><input type="file" id="rf" accept=".json,application/json"><button class="warnb" id="rb">Restaurar</button><p id="rm" aria-live="polite"></p></section>
   <script>(function(){var b=document.getElementById('rb'),f=document.getElementById('rf'),m=document.getElementById('rm');b.addEventListener('click',function(){var x=f.files[0];if(!x){m.textContent='Elige el archivo.';return;}
@@ -1037,7 +973,7 @@ app.post('/respaldo/restaurar', adminOnly, express.text({ type: 'text/plain', li
 
 // ---- Pagos: enlace de la pasarela (solo admin) ----
 app.get('/pagos', adminOnly, (req, res) => res.send(page('Pagos · Multi Bot', `${topBar(req)}
-  <p><a href="/">← Todos los números</a></p><h1>Pagos</h1><p>Tus clientes ven un botón “Pagar” que abre tu pasarela.</p>
+  <a class="back" href="/">${backIcon}Todos los números</a><h1>Pagos</h1><p>Tus clientes ven un botón “Pagar” que abre tu pasarela.</p>
   ${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
   <section><form method="post" action="/pagos"><label for="pl">Enlace de tu pasarela (vacío = no mostrar el botón)</label>
     <input id="pl" name="link" inputmode="url" autocapitalize="none" maxlength="1000" value="${esc(pagos.link())}" placeholder="https://..."><button>Guardar</button></form>
@@ -1060,10 +996,10 @@ app.get('/s/:id/configurar', (req, res) => {
   const samples = s.config.profile ? ['¿Qué venden?', '¿Cuánto cuesta?', '¿A qué hora abren?', '¿Dónde están?', '¿Cómo puedo pagar?', 'Quiero hablar con una persona']
     .map(q => { const r = s.testQuestion(q); return `👤 ${q}\n🤖 ${r ? r.reply : s.config.autoReplyFallback || s.config.autoReplyWelcome}`; }).join('\n\n') : '';
   res.send(page('Configura tu bot · ' + s.label, `${topBar(req)}
-  <p><a href="/s/${s.id}">← Menú de ${esc(s.label)}</a></p>
+  <a class="back" href="/s/${s.id}">${backIcon}Menú de ${esc(s.label)}</a>
   <h1>Configura tu bot</h1><p>Contesta lo que aplique; lo demás déjalo vacío. Puedes volver y cambiarlo cuando quieras.</p>
   ${req.query.listo ? '<p role="status">✅ Guardado. Tu bot ya contesta con esta información.</p>' : ''}
-  ${samples ? `<section><h2>Así contestaría</h2><div class="log">${esc(samples)}</div><p style="margin-top:12px"><a href="/s/${s.id}/conocimiento">Probar otra pregunta →</a></p></section>` : ''}
+  ${samples ? `<section><h2>Así contestaría</h2><div class="log">${esc(samples)}</div><p style="margin-top:12px"><a href="/s/${s.id}/conocimiento">Probar otra pregunta</a></p></section>` : ''}
   <form method="post" action="/s/${s.id}/configurar">
   <section><h2>1. Tu negocio</h2>${perfil.QUESTIONS.map(field).join('')}</section>
   <section><h2>2. ¿Cómo quieres que responda?</h2>
@@ -1074,7 +1010,7 @@ app.get('/s/:id/configurar', (req, res) => {
     <label class="chk"><input type="checkbox" name="activar" ${s.config.autoReplyEnabled || !s.config.profile ? 'checked' : ''}> Que el bot conteste solo a mis clientes</label>
     <button>Guardar y enseñar a mi bot</button>
   </section></form>
-  ${req.isAdmin ? '' : `<p>¿Necesitas algo que no está aquí? <a href="/ayuda?numero=${s.id}">Escríbenos directo →</a></p>`}`));
+  ${req.isAdmin ? '' : `<p>¿Necesitas algo que no está aquí? <a href="/ayuda?numero=${s.id}">Escríbenos directo</a></p>`}`));
 });
 app.post('/s/:id/configurar', (req, res) => {
   const s = get(req, res); if (!s) return;
@@ -1102,14 +1038,14 @@ app.get('/ayuda', (req, res) => {
   const u = req.user.username, mine = visibleSessions(req);
   const items = solicitudes.forUser(u);
   const html = page('Pedir ayuda · Multi Bot', `${topBar(req)}
-  <p><a href="/">← Mis números</a></p><h1>Pedir ayuda</h1><p>Cuéntanos qué necesitas. La respuesta aparece aquí mismo.</p>
+  <a class="back" href="/">${backIcon}Mis números</a><h1>Pedir ayuda</h1><p>Cuéntanos qué necesitas. La respuesta aparece aquí mismo.</p>
   ${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
   <section><form method="post" action="/ayuda">
     <label for="h-n">¿De qué número?</label><select id="h-n" name="numero">${mine.map(s => `<option value="${s.id}" ${req.query.numero === s.id ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}<option value="">De mi cuenta</option></select>
     <label for="h-t">¿Qué necesitas?</label><select id="h-t" name="tipo">${Object.entries(solicitudes.TYPES).map(([k, t]) => `<option value="${k}" ${req.query.tipo === k ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
     <label for="h-x">Explícalo con tus palabras</label><textarea id="h-x" name="texto" rows="5" maxlength="2000" required placeholder="Quiero que el bot también conteste sobre envíos a Playa del Carmen…"></textarea>
     <button>Enviar solicitud</button></form>
-    <p style="margin-top:14px"><a href="${esc(waLink(supportPhone(), `Hola, soy ${showPhone(users.displayName(u))}. Necesito ayuda con mi bot.`))}" target="_blank" rel="noopener">O escríbenos por WhatsApp →</a></p>
+    <p style="margin-top:14px"><a href="${esc(waLink(supportPhone(), `Hola, soy ${showPhone(users.displayName(u))}. Necesito ayuda con mi bot.`))}" target="_blank" rel="noopener">O escríbenos por WhatsApp</a></p>
   </section>
   ${items.length ? `<section><h2>Mis solicitudes</h2>${items.slice(0, 30).map(x => solCard(x)).join('')}</section>` : ''}`);
   solicitudes.markSeen(u);
@@ -1126,7 +1062,7 @@ app.post('/ayuda', (req, res) => {
 app.get('/solicitudes', adminOnly, (req, res) => {
   const items = solicitudes.all();
   res.send(page('Solicitudes · Multi Bot', `${topBar(req)}
-  <p><a href="/">← Todos los números</a></p><h1>Solicitudes</h1><p>Lo que te piden tus clientes desde su panel.</p>
+  <a class="back" href="/">${backIcon}Todos los números</a><h1>Solicitudes</h1><p>Lo que te piden tus clientes desde su panel.</p>
   ${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
   <section>${items.slice(0, 100).map(x => solCard(x, `
     <p><small>De: <b>${esc(showPhone(users.displayName(x.user)))}</b>${/^\d{10}$/.test(x.user) ? ` · <a href="${esc(waLink('52' + x.user, 'Hola, sobre tu solicitud del bot: '))}" target="_blank" rel="noopener">WhatsApp</a>` : ''}${sessions.has(x.sessionId) ? ` · <a href="/s/${esc(x.sessionId)}/configurar">Configurar su bot</a> · <a href="/s/${esc(x.sessionId)}/conocimiento">Conocimiento</a>` : ''}</small></p>
@@ -1146,7 +1082,7 @@ app.post('/solicitudes-telefono', adminOnly, (req, res) => {
 });
 
 // ---- Conocimiento de cada número (lo edita el admin o el cliente dueño del número) ----
-const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 60 ? `hace ${Math.max(1, m)} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} día(s)`; };
+const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 60 ? `hace ${Math.max(1, m)} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} ${Math.round(m / 1440) === 1 ? 'día' : 'días'}`; };
 app.get('/s/:id/conocimiento', (req, res) => {
   const s = get(req, res); if (!s) return;
   const rules = s.config.autoReplyRules || [];
@@ -1183,28 +1119,28 @@ app.get('/s/:id/conocimiento', (req, res) => {
   const ver = req.query.ver === 'pendientes' ? 'pendientes' : req.query.ver === 'varias' ? 'varias' : '';
   const tab = (v, t) => `<a href="/s/${s.id}/conocimiento${v ? '?ver=' + v : ''}" class="${ver === v ? 'on' : ''}">${t}</a>`;
   res.send(page('Conocimiento · ' + s.label, `${topBar(req)}
-  <p><a href="/s/${s.id}">← Menú de ${esc(s.label)}</a></p>
+  <a class="back" href="/s/${s.id}">${backIcon}Menú de ${esc(s.label)}</a>
   <h1>${ver === 'pendientes' ? 'Preguntas sin contestar' : 'Enseñarle respuestas'}</h1>
   <nav class="tabs">${tab('', `Respuestas (${rules.length})`)}${tab('pendientes', `Sin contestar (${pend.length})`)}${tab('varias', 'Pegar varias')}</nav>
   <p>Lo que el bot de <b>${esc(s.label)}</b> sabe contestar.${s.config.autoReplyEnabled ? '' : ' <span class="badge warn">Las respuestas automáticas están apagadas en este número</span>'}</p>
   ${msg}
-  ${ver === 'pendientes' ? `<section><h2>❓ Preguntas sin respuesta (${pend.length})</h2>
+  ${ver === 'pendientes' ? `<section><h2>Preguntas sin respuesta (${pend.length})</h2>
     <p><small>Lo que te preguntaron y el bot no encontró en su conocimiento. Escribe la respuesta y la aprende al instante. Las más repetidas salen primero.</small></p>
     ${pend.length ? `<div class="cards">${pendHtml}</div>
       <form method="post" action="/s/${s.id}/pendientes/clear" onsubmit="return confirm('¿Ignorar todas las preguntas pendientes?')" style="margin-top:12px"><button class="ghost">Ignorar todas</button></form>`
       : '<p><small>🎉 Nada pendiente. Aquí aparecerán las preguntas que el bot no sepa contestar.</small></p>'}
-  </section>` : ver === 'varias' ? `<section><h2>📋 Pegar varias</h2>
+  </section>` : ver === 'varias' ? `<section><h2>Pegar varias</h2>
     <form method="post" action="/s/${s.id}/conocimiento/import">
       <label>Una por línea: <b>palabras = respuesta</b></label>
       <textarea name="lines" rows="5" placeholder="horario = Atendemos de 9am a 6pm.&#10;ubicación, dirección = Estamos en Av. Tulum 123, Cancún."></textarea>
       <button>Agregar todas</button>
     </form>
-  </section>` : `<section><h2>🧪 Probar</h2>
+  </section>` : `<section><h2>Probar</h2>
     <form method="get" action="/s/${s.id}/conocimiento"><div class="row"><input name="probar" value="${esc(q)}" placeholder="Escribe una pregunta como si fueras cliente"><button>Probar</button></div></form>
     ${test}
   </section>
 
-  <section><h2>➕ Agregar respuesta</h2>
+  <section><h2>Agregar respuesta</h2>
     <form method="post" action="/s/${s.id}/conocimiento/add">
       <label>Palabras o frases que la activan (separadas por coma)</label><input name="match" placeholder="precio, cuánto cuesta, planes" required>
       <label>Respuesta</label><textarea name="reply" rows="4" placeholder="Nuestros planes empiezan en $150 al mes." required></textarea>
@@ -1213,7 +1149,7 @@ app.get('/s/:id/conocimiento', (req, res) => {
     <p><small>Trucos: separa con <b>||</b> varias versiones y el bot elige una al azar. Escribe <b>audio:archivo.ogg</b> o <b>video:archivo.mp4 | texto</b> para mandar un archivo del repo.</small></p>
   </section>
 
-  <section><h2>📚 Respuestas propias (${rules.length})</h2>
+  <section><h2>Respuestas propias (${rules.length})</h2>
     <p><small>Toca una para editarla.</small></p>
     ${rulesHtml}
   </section>`}`));
@@ -1273,12 +1209,12 @@ app.get('/inventario', adminOnly, (req, res) => {
       <p>${connBadge(s)} ${rentalBadge(s)}</p>
     </a>`).join('') || '<p><small>Todavía no has vendido ninguno.</small></p>';
   res.send(page('Inventario · Multi Bot', `${topBar(req)}
-  <p><a href="/">← Todos los números</a></p>
+  <a class="back" href="/">${backIcon}Todos los números</a>
   <h1>Inventario de eSIMs</h1>
   <p>Cada número lleva un código de acceso de un solo uso. Al vender, mándale al cliente el texto de su tarjeta: entra a <b>${esc(link)}</b>, pone su número, su código de activación y crea su contraseña.</p>
   ${msg}
-  <section><h2>📦 Disponibles (${avail.length})</h2><div class="cards">${availHtml}</div></section>
-  <section><h2>➕ Agregar números</h2>
+  <section><h2>Disponibles (${avail.length})</h2><div class="cards">${availHtml}</div></section>
+  <section><h2>Agregar números</h2>
     <form method="post" action="/inventario">
       <label>Números (uno por línea, 10 dígitos)</label>
       <textarea name="phones" rows="6" inputmode="tel" placeholder="998 123 4567&#10;998 765 4321" required></textarea>
@@ -1287,7 +1223,7 @@ app.get('/inventario', adminOnly, (req, res) => {
       <button>Agregar y generar códigos</button>
     </form>
   </section>
-  <section><h2>✅ Vendidos (${sold.length})</h2><div class="cards">${soldHtml}</div></section>`));
+  <section><h2>Vendidos (${sold.length})</h2><div class="cards">${soldHtml}</div></section>`));
 });
 const backToInv = (res, msg) => res.redirect('/inventario?msg=' + encodeURIComponent(msg));
 app.post('/inventario', adminOnly, (req, res) => {
@@ -1338,7 +1274,7 @@ app.get('/usuarios', adminOnly, (req, res) => {
       <form method="post" action="/usuarios/${encodeURIComponent(u.username)}/delete" class="inline" onsubmit="return confirm('¿Borrar al usuario ${esc(u.username)}? Sus números quedan contigo (admin).')"><button class="danger">Borrar</button></form>
     </div>`).join('') || '<p><small>Todavía no hay usuarios.</small></p>';
   res.send(page('Usuarios · Multi Bot', `${topBar(req)}
-  <p><a href="/">← Todos los números</a></p>
+  <a class="back" href="/">${backIcon}Todos los números</a>
   <h1>Usuarios</h1><p>Cada usuario entra con su propio login y solo ve los números que le asignes (en la sección “Renta” de cada número).</p>
   ${msg}
   <section><h2>Crear usuario</h2>
@@ -1384,7 +1320,7 @@ app.post('/usuarios/:u/delete', adminOnly, (req, res) => {
 app.get('/cuenta', (req, res) => {
   const msg = req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : '';
   res.send(page('Mi cuenta · Multi Bot', `${topBar(req)}
-  <p><a href="/">← Volver</a></p><h1>Mi contraseña</h1>${msg}
+  <a class="back" href="/">${backIcon}Volver</a><h1>Mi contraseña</h1>${msg}
   <section style="max-width:460px">${req.isAdmin
     ? '<p>La contraseña del admin se cambia en Render → Environment → <b>ADMIN_PASSWORD</b>. Al cambiarla se cierran las sesiones del admin.</p>'
     : `<form method="post" action="/cuenta">
