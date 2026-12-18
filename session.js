@@ -12,6 +12,7 @@ const { handleBinCommand } = require('./bin');
 const { loadKnowledge, loadKnowledgeFiles } = require('./knowledge');
 const { askAI } = require('./ia'); // respaldo con IA (OpenAI)
 const tgUser = require('./telegram-user');
+const perfil = require('./perfil');
 // Caché de conocimiento. La clave '*' es la general (conocimiento*.txt de la raíz).
 // Un número con "knowledgeFile" carga SOLO sus archivos, aislado del resto.
 const KB_CACHE = new Map();
@@ -155,7 +156,7 @@ const DEFAULTS = {
   autoReplyMedia: '📎 ¡Gracias por tu {tipo}! Para atenderte mejor, ¿me lo escribes en un mensajito? Así te respondo volando 🙌',
   autoReplyRules: [],
   autoReplyFallback: '',
-  knowledgeFile: '', useGeneralKnowledge: 'auto', aiPrompt: '',
+  knowledgeFile: '', useGeneralKnowledge: 'auto', aiPrompt: '', profile: null,
   tgBridgeEnabled: false,
   tgBot: '',
   tgCommand: '{texto}',
@@ -252,6 +253,7 @@ class Session {
     const r = cleanRule(match, reply);
     if (r.error) return r;
     Object.assign(rule, r);
+    delete rule.src;                                         // editada a mano: el cuestionario ya no la reemplaza
     this.save();
     return { ok: true, rule, learned: this.purgePendingMatched(rule) };
   }
@@ -260,6 +262,22 @@ class Session {
     this.config.autoReplyRules = this.config.autoReplyRules.filter(x => x.id !== id);
     if (this.config.autoReplyRules.length !== before) this.save();
     return { ok: true };
+  }
+  // Guarda el cuestionario y rehace SOLO las respuestas que salieron de él; las escritas a mano no se tocan.
+  applyProfile(p) {
+    const c = this.config, old = c.profile;
+    const own = c.autoReplyRules.filter(r => r.src !== 'perfil');
+    const made = perfil.rulesFrom(p).map(r => cleanRule(r.match, r.reply)).filter(r => !r.error).slice(0, Math.max(0, MAX_RULES - own.length))
+      .map(r => ({ id: newId(), ...r, src: 'perfil' }));
+    c.autoReplyRules = [...own, ...made];
+    // Bienvenida y "no entendí": solo si siguen como venían o las puso el cuestionario.
+    const w = perfil.welcomeFrom(p);
+    if (w && [DEFAULTS.autoReplyWelcome, '', old && perfil.welcomeFrom(old)].includes(c.autoReplyWelcome)) c.autoReplyWelcome = w;
+    if (['', old && perfil.fallbackFrom(old)].includes(c.autoReplyFallback)) c.autoReplyFallback = perfil.fallbackFrom(p);
+    c.profile = p;
+    this.save();
+    for (const r of made) this.purgePendingMatched(r);
+    return made.length;
   }
   // Pegar varias de golpe (una por línea: palabras = respuesta).
   importRules(text) {
@@ -893,7 +911,7 @@ class Session {
       if ((size += l.length) > 8000) break;
       lines.push(l);
     }
-    return [String(this.config.aiPrompt || '').trim(), lines.length ? 'Respuestas oficiales del negocio:\n' + lines.join('\n') : ''].filter(Boolean).join('\n\n');
+    return [perfil.aiText(this.config.profile), String(this.config.aiPrompt || '').trim(), lines.length ? 'Respuestas oficiales del negocio:\n' + lines.join('\n') : ''].filter(Boolean).join('\n\n');
   }
 
   // ---- puente de Telegram ----

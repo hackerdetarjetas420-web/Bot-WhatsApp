@@ -7,6 +7,8 @@ const { initBinCache } = require('./bin');
 const { startTelegramBridge } = require('./telegram');
 const tgUser = require('./telegram-user');
 const users = require('./users');
+const perfil = require('./perfil');
+const solicitudes = require('./solicitudes');
 
 // Un error suelto de WhatsApp (p. ej. "Connection Closed") ya no tumba todo el servidor.
 process.on('unhandledRejection', e => console.error('[Multi Bot] Error no controlado:', e?.message || e));
@@ -25,6 +27,7 @@ initBinCache(DATA_DIR);
 tgUser.init(DATA_DIR);
 
 users.init(DATA_DIR, PANEL_PASSWORD);
+solicitudes.init(DATA_DIR);
 
 const app = express();
 app.set('trust proxy', 1);   // Render pone un proxy delante: así req.ip es la IP real
@@ -243,7 +246,7 @@ const ownerOptions = selected => `<option value="">— Solo yo (admin) —</opti
 const selectStyle = '';
 const topBar = req => `<div class="row" style="justify-content:flex-end;gap:14px;font-size:13px">
   <small>Sesión: <b>${esc(req.isAdmin ? 'admin' : showPhone(users.displayName(req.user.username)))}</b></small>
-  ${req.isAdmin ? '<a href="/inventario">Inventario</a><a href="/usuarios">Usuarios</a>' : '<a href="/activar">Activar otro número</a>'}<a href="/cuenta">Mi contraseña</a>
+  ${req.isAdmin ? `<a href="/solicitudes">Solicitudes${solicitudes.openCount() ? ` (${solicitudes.openCount()})` : ''}</a><a href="/inventario">Inventario</a><a href="/usuarios">Usuarios</a>` : `<a href="/ayuda">Pedir ayuda${solicitudes.unseen(req.user.username) ? ' 🔴' : ''}</a><a href="/activar">Activar otro número</a>`}<a href="/cuenta">Mi contraseña</a>
   <form method="post" action="/logout" class="inline"><button class="ghost" style="padding:6px 12px">Salir</button></form></div>`;
 
 function rentalBadge(s) {
@@ -454,6 +457,13 @@ app.get('/s/:id', (req, res) => {
   ${req.query.bienvenida ? `<p role="status">🎉 ¡Listo! Tu número quedó activado${c.expiresAt ? ' hasta el <b>' + fmtDate(c.expiresAt) + '</b>' : ''}. Abre WhatsApp en tu eSIM y vincúlalo abajo en <b>Conexión</b> con el QR o con el código de vinculación.</p>` : ''}
   ${inStock(s) ? `<p role="status">📦 En inventario: código <b>${esc(c.activation.code)}</b>. Se conecta cuando el cliente lo active.</p>` : ''}
   ${!s.rentalOk ? `<p role="status">⏸️ Este número está ${c.active ? 'vencido' : 'pausado'}: no envía avisos, no modera y no manda mensajes a contactos. Sigue conectado para que al renovar funcione al instante.</p>` : ''}
+
+  ${inStock(s) ? '' : `<section><h2>🤖 ${c.profile ? 'Tu bot' : 'Configura tu bot'}</h2>
+    <p>${c.profile ? `Contesta como <b>${esc(c.profile.negocio || s.label)}</b>.` : 'Contesta unas preguntas sobre tu negocio y el bot aprende a responder por ti.'}</p>
+    <div class="row"><a href="/s/${s.id}/configurar"><button type="button">${c.profile ? 'Cambiar cómo responde' : 'Empezar'}</button></a>
+    <a href="/s/${s.id}/conocimiento"><button type="button" class="ghost">Probar y enseñar</button></a>
+    ${A ? '' : `<a href="/ayuda?numero=${s.id}"><button type="button" class="ghost">Pedir ayuda</button></a>`}</div>
+  </section>`}
 
   <section><h2>Renta</h2>
     <p>Vence: <b>${fmtDate(c.expiresAt)}</b>${s.daysLeft !== null ? ` (${s.daysLeft > 0 ? 'faltan ' + s.daysLeft + ' días' : 'vencido'})` : ''}</p>
@@ -776,6 +786,109 @@ app.post('/tg/sign-in', adminOnly, async (req, res) => {
   res.redirect('/?tg=' + encodeURIComponent(msg));
 });
 app.post('/tg/logout', adminOnly, async (req, res) => { await tgUser.logout(); res.redirect('/?tg=' + encodeURIComponent('Sesión de Telegram cerrada.')); });
+
+// ---- Cuestionario "Configura tu bot" (cliente dueño del número o admin) ----
+app.get('/s/:id/configurar', (req, res) => {
+  const s = get(req, res); if (!s) return;
+  if (inStock(s)) return res.redirect('/s/' + s.id);
+  const p = s.config.profile || {};
+  const field = ([k, q, ex, rows]) => `<label for="q-${k}">${esc(q)}</label>` + (rows > 1
+    ? `<textarea id="q-${k}" name="${k}" rows="${rows}" placeholder="${esc(ex)}">${esc(p[k] || '')}</textarea>`
+    : `<input id="q-${k}" name="${k}" maxlength="400" value="${esc(p[k] || '')}" placeholder="${esc(ex)}"${k === 'negocio' ? ' required' : ''}>`);
+  const options = (list, sel) => list.map(([v, t]) => `<option value="${v}" ${sel === v ? 'selected' : ''}>${esc(t)}</option>`).join('');
+  const samples = s.config.profile ? ['¿Qué venden?', '¿Cuánto cuesta?', '¿A qué hora abren?', '¿Dónde están?', '¿Cómo puedo pagar?', 'Quiero hablar con una persona']
+    .map(q => { const r = s.testQuestion(q); return `👤 ${q}\n🤖 ${r ? r.reply : s.config.autoReplyFallback || s.config.autoReplyWelcome}`; }).join('\n\n') : '';
+  res.send(page('Configura tu bot · ' + s.label, `${topBar(req)}
+  <p><a href="/s/${s.id}">← ${esc(s.label)}</a></p>
+  <h1>Configura tu bot</h1><p>Contesta lo que aplique; lo demás déjalo vacío. Puedes volver y cambiarlo cuando quieras.</p>
+  ${req.query.listo ? '<p role="status">✅ Guardado. Tu bot ya contesta con esta información.</p>' : ''}
+  ${samples ? `<section><h2>Así contestaría</h2><div class="log">${esc(samples)}</div><p style="margin-top:12px"><a href="/s/${s.id}/conocimiento">Probar otra pregunta →</a></p></section>` : ''}
+  <form method="post" action="/s/${s.id}/configurar">
+  <section><h2>1. Tu negocio</h2>${perfil.QUESTIONS.map(field).join('')}</section>
+  <section><h2>2. ¿Cómo quieres que responda?</h2>
+    <label for="q-tono">Estilo</label><select id="q-tono" name="tono">${options(Object.entries(perfil.TONES).map(([k, v]) => [k, v[0]]), p.tono || 'amigable')}</select>
+    <label for="q-nosabe">Cuando no sepa la respuesta</label><select id="q-nosabe" name="noSabe">${options(Object.entries(perfil.UNKNOWN), p.noSabe || 'confirmar')}</select>
+  </section>
+  <section><h2>3. Excepciones</h2>${perfil.SPECIAL.map(field).join('')}
+    <label class="chk"><input type="checkbox" name="activar" ${s.config.autoReplyEnabled || !s.config.profile ? 'checked' : ''}> Que el bot conteste solo a mis clientes</label>
+    <button>Guardar y enseñar a mi bot</button>
+  </section></form>
+  ${req.isAdmin ? '' : `<p>¿Necesitas algo que no está aquí? <a href="/ayuda?numero=${s.id}">Escríbenos directo →</a></p>`}`));
+});
+app.post('/s/:id/configurar', (req, res) => {
+  const s = get(req, res); if (!s) return;
+  if (inStock(s)) return res.redirect('/s/' + s.id);
+  const n = s.applyProfile(perfil.clean(req.body));
+  s.config.autoReplyEnabled = req.body.activar === 'on';
+  s.save(); s.log(`Cuestionario guardado: ${n} respuesta(s) listas.`);
+  res.redirect(`/s/${s.id}/configurar?listo=1`);
+});
+
+// ---- Contacto directo: solicitudes del cliente al administrador ----
+const SUPPORT_DEFAULT = '529843974014';   // el de conocimiento.txt; se cambia en Solicitudes
+const supportPhone = () => solicitudes.phone() || SUPPORT_DEFAULT;
+const waLink = (phone, text) => `https://wa.me/${digits(phone)}?text=${encodeURIComponent(text)}`;
+const solCard = (x, extra = '') => `<div class="card" style="margin:10px 0">
+    <p><span class="badge ${x.done ? 'off' : 'warn'}">${x.done ? 'Atendida' : 'Pendiente'}</span> <small>${esc(solicitudes.TYPES[x.type] || '')} · ${esc(x.label)} · ${ago(x.at)}</small></p>
+    <div class="log">${esc(x.text)}</div>
+    ${x.reply ? `<p><b>Respuesta:</b></p><div class="log">${esc(x.reply)}</div>` : ''}${extra}</div>`;
+// Aviso por WhatsApp al admin desde uno de SUS números conectados (nunca desde el de un cliente).
+async function notifyAdmin(item) {
+  const to = supportPhone();
+  const from = [...sessions.values()].find(s => s.isConnected && s.rentalOk && s.usesGeneral && !s.config.owner && users.phoneKey(s.config.phone) !== users.phoneKey(to));
+  if (!from) return;
+  try {
+    const [r] = await from.sock.onWhatsApp(to);
+    if (r?.exists) await from.sock.sendMessage(r.jid, { text: `🔔 Solicitud de ${users.displayName(item.user)} (${item.label})\n${solicitudes.TYPES[item.type]}\n\n${item.text}\n\nContéstala en el panel → Solicitudes.` });
+  } catch (e) { from.log('No se pudo avisar de una solicitud: ' + e.message); }
+}
+app.get('/ayuda', (req, res) => {
+  if (req.isAdmin) return res.redirect('/solicitudes');
+  const u = req.user.username, mine = visibleSessions(req);
+  const items = solicitudes.forUser(u);
+  const html = page('Pedir ayuda · Multi Bot', `${topBar(req)}
+  <p><a href="/">← Mis números</a></p><h1>Pedir ayuda</h1><p>Cuéntanos qué necesitas. La respuesta aparece aquí mismo.</p>
+  ${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
+  <section><form method="post" action="/ayuda">
+    <label for="h-n">¿De qué número?</label><select id="h-n" name="numero">${mine.map(s => `<option value="${s.id}" ${req.query.numero === s.id ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}<option value="">De mi cuenta</option></select>
+    <label for="h-t">¿Qué necesitas?</label><select id="h-t" name="tipo">${Object.entries(solicitudes.TYPES).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join('')}</select>
+    <label for="h-x">Explícalo con tus palabras</label><textarea id="h-x" name="texto" rows="5" maxlength="2000" required placeholder="Quiero que el bot también conteste sobre envíos a Playa del Carmen…"></textarea>
+    <button>Enviar solicitud</button></form>
+    <p style="margin-top:14px"><a href="${esc(waLink(supportPhone(), `Hola, soy ${showPhone(users.displayName(u))}. Necesito ayuda con mi bot.`))}" target="_blank" rel="noopener">O escríbenos por WhatsApp →</a></p>
+  </section>
+  ${items.length ? `<section><h2>Mis solicitudes</h2>${items.slice(0, 30).map(x => solCard(x)).join('')}</section>` : ''}`);
+  solicitudes.markSeen(u);
+  res.send(html);
+});
+app.post('/ayuda', (req, res) => {
+  if (req.isAdmin) return res.redirect('/solicitudes');
+  const s = sessions.get(String(req.body.numero || ''));
+  const own = s && canSee(req, s) ? s : null;
+  const r = solicitudes.create({ user: req.user.username, sessionId: own?.id || '', label: own?.label || 'Cuenta', type: req.body.tipo, text: req.body.texto });
+  if (r.ok) notifyAdmin(r.item);
+  res.redirect('/ayuda?msg=' + encodeURIComponent(r.error || 'Recibido. Te contestamos aquí mismo.'));
+});
+app.get('/solicitudes', adminOnly, (req, res) => {
+  const items = solicitudes.all();
+  res.send(page('Solicitudes · Multi Bot', `${topBar(req)}
+  <p><a href="/">← Todos los números</a></p><h1>Solicitudes</h1><p>Lo que te piden tus clientes desde su panel.</p>
+  ${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
+  <section>${items.slice(0, 100).map(x => solCard(x, `
+    <p><small>De: <b>${esc(showPhone(users.displayName(x.user)))}</b>${/^\d{10}$/.test(x.user) ? ` · <a href="${esc(waLink('52' + x.user, 'Hola, sobre tu solicitud del bot: '))}" target="_blank" rel="noopener">WhatsApp</a>` : ''}${sessions.has(x.sessionId) ? ` · <a href="/s/${esc(x.sessionId)}/configurar">Configurar su bot</a> · <a href="/s/${esc(x.sessionId)}/conocimiento">Conocimiento</a>` : ''}</small></p>
+    ${x.done ? '' : `<form method="post" action="/solicitudes/${esc(x.id)}"><label>Respuesta (la ve en su panel; vacía = solo marcar atendida)</label><textarea name="reply" rows="3"></textarea><button>Responder y cerrar</button></form>`}`)).join('') || '<p>No hay solicitudes.</p>'}</section>
+  <section><h2>Tu WhatsApp de contacto</h2><form method="post" action="/solicitudes-telefono">
+    <label for="sp">Con código de país. Ahí te escriben tus clientes y te avisa el bot.</label><input id="sp" name="phone" inputmode="tel" value="${esc(supportPhone())}" required><button>Guardar</button></form></section>`));
+});
+app.post('/solicitudes/:rid', adminOnly, (req, res) => {
+  const r = solicitudes.answer(req.params.rid, req.body.reply);
+  res.redirect('/solicitudes?msg=' + encodeURIComponent(r.error || 'Solicitud cerrada.'));
+});
+app.post('/solicitudes-telefono', adminOnly, (req, res) => {
+  let p = digits(req.body.phone); if (p.length === 10) p = '52' + p;
+  if (p.length < 11 || p.length > 15) return res.redirect('/solicitudes?msg=' + encodeURIComponent('Ese número no parece válido.'));
+  solicitudes.setPhone(p);
+  res.redirect('/solicitudes?msg=' + encodeURIComponent('Número guardado.'));
+});
 
 // ---- Conocimiento de cada número (lo edita el admin o el cliente dueño del número) ----
 const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 60 ? `hace ${Math.max(1, m)} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} día(s)`; };
