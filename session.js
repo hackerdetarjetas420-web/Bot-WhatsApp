@@ -10,7 +10,7 @@ const {
 const { parseContacts, fillTemplate } = require('./contacts');
 const { handleBinCommand } = require('./bin');
 const { loadKnowledge, loadKnowledgeFiles } = require('./knowledge');
-const { askAI } = require('./ia'); // respaldo con IA de código abierto (Groq)
+const { askAI } = require('./ia'); // respaldo con IA (OpenAI)
 const tgUser = require('./telegram-user');
 // Caché de conocimiento. La clave '*' es la general (conocimiento*.txt de la raíz).
 // Un número con "knowledgeFile" carga SOLO sus archivos, aislado del resto.
@@ -32,15 +32,17 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const digits = s => String(s || '').replace(/\D/g, '');
 const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 const reEscape = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-// palabras de 1-3 letras: coincidencia exacta (palabra completa). Más largas: por contenido (para plurales).
-const matchTerm = (low, term) => term.length <= 3
-  ? new RegExp('(^|[^a-z0-9])' + reEscape(term) + '($|[^a-z0-9])').test(low)
-  : low.includes(term);
+// Siempre desde el inicio de una palabra ("cita" no debe activarse con "solicitar").
+// De 1-3 letras: palabra completa. Más largas: se permite terminación (para plurales).
+const matchTerm = (low, term) => new RegExp(
+  (/^[a-z0-9]/.test(term) ? '(^|[^a-z0-9])' : '') + reEscape(term) + (term.length <= 3 ? '($|[^a-z0-9])' : '')).test(low);
+// Palabra completa (con plural opcional): para groserías, donde un pedazo de palabra no cuenta.
+const matchWhole = (low, term) => new RegExp('(^|[^a-z0-9])' + reEscape(term) + '(s|es)?($|[^a-z0-9])').test(low);
 
 // ---- Comprensión sin IA: sinónimos, errores de escritura y memoria del tema ----
 // La primera palabra de cada grupo es la "canónica"; las demás se convierten a ella.
 const SYN_GROUPS = [
-  ['precio', 'costo', 'cuesta', 'cuestan', 'cuanto sale', 'cuanto cobran', 'cuanto es', 'tarifa', 'tarifas', 'valor', 'precios', 'costos'],
+  ['precio', 'costo', 'cuesta', 'cuestan', 'cuanto sale', 'cuanto cobran', 'cuanto es', 'tarifa', 'tarifas', 'valor', 'precios', 'costos', 'cotizacion', 'cotizar', 'presupuesto'],
   ['cita', 'agendar', 'reservar', 'reservacion', 'turno', 'apartar', 'citas'],
   ['horario', 'horarios', 'a que hora', 'hora de atencion', 'cuando abren', 'cuando atienden', 'abierto'],
   ['ubicacion', 'direccion', 'donde estan', 'donde quedan', 'donde se ubican', 'domicilio', 'como llegar'],
@@ -56,6 +58,8 @@ const SYN_MAP = (() => {
 })();
 const STOPWORDS = new Set(['el', 'la', 'los', 'las', 'un', 'una', 'de', 'del', 'en', 'y', 'o', 'a', 'al', 'por', 'para', 'con', 'que', 'es', 'me', 'mi', 'su', 'se', 'lo', 'le', 'quiero', 'quisiera', 'necesito', 'saber', 'tienen', 'hay', 'ya']);
 const GENERIC_WORDS = new Set(['precio', 'cita', 'horario', 'ubicacion', 'telefono', 'servicio', 'pago', 'promocion', 'hola', 'gracias', 'info', 'informacion']);
+// Palabras que no dicen de qué tema se habla: no cuentan al medir qué tan específica es una coincidencia.
+const FILLER = new Set(['cuanto', 'cuanta', 'cuantos', 'cuantas', 'cual', 'cuando', 'como', 'donde', 'hacer', 'hacen', 'hola', 'buenas']);
 const canon = t => {
   let x = ' ' + norm(t).replace(/[^a-z0-9ñ ]+/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
   for (const [from, to] of SYN_MAP) x = x.split(' ' + from + ' ').join(' ' + to + ' ');
@@ -82,7 +86,8 @@ const wordMatch = (qw, tw) => {
   const max = tw.length >= 9 ? 2 : 1;
   return lev(qw, tw, max) <= max;
 };
-// Elige la mejor regla. Prioriza la coincidencia más específica y, si el mensaje es corto
+// Elige la mejor regla. Gana la que cubre más palabras del tema ("precio de una página" → precio+página,
+// no solo precio); en empate, la coincidencia exacta y luego la más larga. Si el mensaje es corto
 // ("¿y cuánto cuesta?"), usa el tema de la conversación (ctx) para completar lo que falta.
 function findRule(rules, text, ctx) {
   const low = norm(text);
@@ -95,9 +100,10 @@ function findRule(rules, text, ctx) {
       const term = norm(raw.trim());
       if (!term) continue;
       let score = 0;
-      if (matchTerm(low, term)) score = 1000 + term.length;                  // coincidencia exacta
+      const tw = tokens(term);
+      const topic = Math.max(1, new Set(tw.filter(w => !FILLER.has(w))).size) * 10000;
+      if (matchTerm(low, term)) score = topic + 2000 + term.length;          // coincidencia exacta
       else {
-        const tw = tokens(term);
         if (!tw.length) continue;
         let fromText = 0, fromCtx = 0, ok = true;
         for (const w of tw) {
@@ -106,7 +112,7 @@ function findRule(rules, text, ctx) {
           else { ok = false; break; }
         }
         if (!ok || !fromText) continue;
-        score = fromCtx ? 2000 + term.length : 500 + term.length;            // con tema de la plática, gana
+        score = topic + (fromCtx ? 0 : 1000) + term.length;                  // lo que dijo pesa más que el tema anterior
       }
       if (score > bestScore) { bestScore = score; best = r; }
     }
@@ -132,7 +138,7 @@ async function waVersion() {
 const DEFAULT_RUDE = ['pendejo','pendeja','pendejos','estupido','estupida','idiota','imbecil','tarado','baboso','menso','mensa',
   'puto','puta','putos','putas','pinche','pinches','culero','culera','cabron','cabrona','cabrones','mamada','mamadas',
   'chinga','chingas','chinga tu','chingada','chingado','verga','vergas','joto','jotos','marica','maricon','maricones',
-  'mierda','perra','perro','zorra','malparido','gonorrea','hijo de','hdp','hp','vrg','ctm','pndj','mrd','estupidez','estupideces'];
+  'mierda','malparido','gonorrea','hijo de puta','hija de puta','hijo de perra','hdp','vrg','ctm','pndj','mrd','estupidez','estupideces'];
 
 const DEFAULTS = {
   name: '', client: '', notes: '', phone: '',
@@ -149,7 +155,7 @@ const DEFAULTS = {
   autoReplyMedia: '📎 ¡Gracias por tu {tipo}! Para atenderte mejor, ¿me lo escribes en un mensajito? Así te respondo volando 🙌',
   autoReplyRules: [],
   autoReplyFallback: '',
-  knowledgeFile: '',
+  knowledgeFile: '', useGeneralKnowledge: 'auto', aiPrompt: '',
   tgBridgeEnabled: false,
   tgBot: '',
   tgCommand: '{texto}',
@@ -167,6 +173,20 @@ function readJson(file, fallback) {
   catch (e) { console.error('[Multi Bot] Archivo dañado, se usan valores por defecto: ' + file); return fallback; }
 }
 const MAX_RULES = 500, MAX_PENDING = 100;
+const GATHER_MS = 2500;   // espera para juntar mensajes seguidos del mismo cliente
+// audio:/video: solo mandan archivos multimedia del repo, nunca otro archivo (código, usuarios, claves).
+const AUDIO_TYPES = { '.ogg': 'audio/ogg; codecs=opus', '.opus': 'audio/ogg; codecs=opus', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4' };
+const VIDEO_TYPES = { '.mp4': 'video/mp4' };
+function findMedia(name, folder, types) {
+  const base = path.basename(String(name || '').trim());
+  const mimetype = types[path.extname(base).toLowerCase()];
+  if (!mimetype) return null;
+  for (const d of [path.join(__dirname, folder), __dirname]) {
+    const file = path.join(d, base);
+    if (fs.existsSync(file)) return { file, mimetype };
+  }
+  return null;
+}
 const newId = () => require('crypto').randomBytes(5).toString('hex');
 const GREETING_RE = /^(hola|ola|holi|buenas|buen dia|buenos dias|buenas tardes|buenas noches|hey|que onda|gracias|muchas gracias|ok|okey|va|si|no|adios|bye|saludos)\b[\s!.?¡¿]*$/;
 function cleanRule(match, reply) {
@@ -176,7 +196,15 @@ function cleanRule(match, reply) {
   if (!r) return { error: 'Escribe la respuesta.' };
   return { match: m, reply: r };
 }
-const emptyBroadcast = () => ({ status: 'idle', message: '', media: null, queue: [], sent: 0, notOnWhatsApp: 0, failed: 0, total: 0, day: '', sentToday: 0, lastError: '' });
+// Baja de los envíos a contactos: el cliente escribe BAJA (o ALTA para volver).
+const OPTOUT_RE = /^(baja|stop|dar(me)? de baja|dame de baja|quiero darme de baja|no quiero (recibir )?mas mensajes|ya no (quiero|deseo) (recibir )?(mas )?mensajes)$/;
+const OPTOUT_NOTE = 'Si ya no quieres recibir mensajes, responde BAJA.';
+// Teléfonos por sus últimos 10 dígitos (52 y 521 son el mismo); los ID internos @lid van aparte.
+const contactKey = id => {
+  const n = digits(String(id || '').split('@')[0].split(':')[0]);
+  return !n ? '' : /@lid$/.test(String(id)) ? 'lid:' + n : n.slice(-10);
+};
+const emptyBroadcast = () => ({ status: 'idle', message: '', media: null, queue: [], sent: 0, notOnWhatsApp: 0, failed: 0, optedOut: 0, total: 0, day: '', sentToday: 0, lastError: '' });
 
 class Session {
   constructor(dir, id) {
@@ -194,9 +222,12 @@ class Session {
     this.connecting = false; this.retryTimer = null; this.retries = 0; this.stopped = false;
     this.groupList = []; this.recent = new Map(); this.warnings = new Map(); this.logs = [];
     this.greeted = new Map(); this.lastAuto = new Map(); this.rudeWarned = new Map(); this.topics = new Map();
+    this.inbox = new Map(); this.chats = new Map();
     this.lastSent = Date.now(); this.sendingAvisos = false; this.bcRunning = false;
     this.pendFile = path.join(dir, 'pendientes.json');
     this.pending = (() => { const v = readJson(this.pendFile, []); return Array.isArray(v) ? v : []; })();
+    this.bajaFile = path.join(dir, 'bajas.json');
+    this.optOuts = new Set((() => { const v = readJson(this.bajaFile, []); return Array.isArray(v) ? v : []; })());
     // Cada respuesta propia lleva un id para poder editarla o borrarla desde el panel.
     let fixed = false;
     this.config.autoReplyRules = (Array.isArray(this.config.autoReplyRules) ? this.config.autoReplyRules : []).filter(r => r && r.match && r.reply);
@@ -312,10 +343,20 @@ class Session {
   get daysLeft() { return this.config.expiresAt ? Math.ceil((this.config.expiresAt - Date.now()) / DAY) : null; }
   get isConnected() { return Boolean(this.sock) && this.connection === 'Conectado'; }
   isManagedGroup(jid) { return this.config.groupJids.includes(jid); }
-  // Conocimiento de ESTE número: si tiene "knowledgeFile" usa solo esos archivos (aislado); si no, el general.
+  // ¿Puede usar el conocimiento general (los datos del negocio del admin)?
+  // 'si' / 'no' lo decide el admin; en 'auto' solo los números propios, nunca los de un cliente.
+  get usesGeneral() {
+    const c = this.config;
+    if (c.useGeneralKnowledge === 'si') return true;
+    if (c.useGeneralKnowledge === 'no') return false;
+    const client = norm(c.client).trim();
+    return !c.owner && !c.activation && (!client || client === 'yo');
+  }
+  // Conocimiento de ESTE número: si tiene "knowledgeFile" usa solo esos archivos (aislado).
   knowledge() {
     const f = String(this.config.knowledgeFile || '').trim();
-    return f ? kbForFiles(f.split(',')) : kbGeneral();
+    if (f) return kbForFiles(f.split(','));
+    return this.usesGeneral ? kbGeneral() : [];
   }
   // Protegido si está en "Números protegidos" (por teléfono) o si es administrador del grupo.
   isProtected(groupJid, ...ids) {
@@ -397,6 +438,7 @@ class Session {
         for (const m of messages) {
           await this.handleBan(m).catch(e => this.log('Error en .ban: ' + e.message));
           await this.handleBin(m).catch(e => this.log('Error en .bin: ' + e.message));
+          if (await this.handleOptOut(m).catch(e => { this.log('Error al registrar la baja: ' + e.message); return true; })) continue;
           await this.autoReply(m).catch(e => this.log('Error en respuesta automática: ' + e.message));
           await this.moderate(m).catch(e => this.log('Error de moderación: ' + e.message));
         }
@@ -632,13 +674,61 @@ class Session {
     if (/^\s*[.!/](bin|ban)\b/i.test(text)) return;          // .bin y .ban los atienden sus propias funciones
     const kind = this.mediaKind(m);
     if (!text && !kind) return;                              // sin texto ni archivo: nada que atender
-    const now = Date.now();
     const flKey = isGroup ? jid + ':' + (m.key.participant || '') : jid;
-    if (now - (this.lastAuto.get(flKey) || 0) < 5000) return; // anti-rebote
+    if (c.tgBridgeEnabled && c.tgBot && text && isPrivate) {  // el puente de Telegram lleva su propio control de consultas
+      if (Date.now() - (this.lastAuto.get(flKey) || 0) < 5000) return; // anti-rebote
+      return this.answer(m, text, kind, flKey);
+    }
+    // Los demás mensajes entran a la bandeja del chat: se juntan los que llegan seguidos y no se pierde ninguno.
+    let box = this.inbox.get(flKey);
+    if (!box) this.inbox.set(flKey, box = { items: [], running: false });
+    box.items.push({ m, text, kind });
+    if (box.running) return;
+    box.running = true;
+    this.drainInbox(flKey, box).catch(e => this.log('Error en respuesta automática: ' + e.message));
+  }
+
+  // Espera un momento por si el cliente sigue escribiendo y contesta todo lo que se juntó, un chat a la vez.
+  async drainInbox(flKey, box) {
+    try {
+      while (box.items.length) {
+        await sleep(GATHER_MS);
+        for (const u of this.groupMessages(box.items.splice(0))) {
+          try { await this.answer(u.m, u.text, u.kind, flKey); }
+          catch (e) { this.log('Error en respuesta automática: ' + e.message); }
+        }
+      }
+    } finally { box.running = false; this.inbox.delete(flKey); }
+  }
+  // "hola" + "¿cuánto cuesta?" → una respuesta. "horario?" + "ubicación?" → una respuesta para cada una.
+  groupMessages(items) {
+    let texts = items.filter(x => x.text);
+    if (!texts.length) return items.slice(-1);                // solo fotos o audios: un aviso basta
+    const real = texts.filter(x => !GREETING_RE.test(norm(x.text)));
+    texts = real.length ? real : texts.slice(-1);
+    const join = list => ({ m: list[list.length - 1].m, kind: list[list.length - 1].kind, text: list.map(x => x.text).join('\n') });
+    const rules = this.allRules(), byRule = new Map();
+    for (const x of texts) {
+      const r = findRule(rules, x.text, []);
+      if (!byRule.has(r)) byRule.set(r, []);
+      byRule.get(r).push(x);
+    }
+    const matched = [...byRule.keys()].filter(Boolean).length;
+    return matched < 2 ? [join(texts)] : [...byRule.values()].map(join);
+  }
+  allRules() { return [...(this.config.autoReplyRules || []), ...this.knowledge()]; }
+
+  // Decide y manda la respuesta a un mensaje (o a varios ya juntados).
+  async answer(m, text, kind, flKey) {
+    const c = this.config;
+    const jid = m.key.remoteJid;
+    if (!this.rentalOk || !c.autoReplyEnabled) return;
+    const isGroup = jid.endsWith('@g.us'), isPrivate = !isGroup;
+    const now = Date.now();
     // 0) regla de respeto: si el mensaje trae groserías, pide un trato cordial (con descanso para no repetir)
     if (c.respectEnabled !== false && text) {
       const lowR = norm(text);
-      const rude = [...DEFAULT_RUDE, ...(c.rudeWords || [])].map(w => norm(w)).filter(Boolean).some(w => matchTerm(lowR, w));
+      const rude = [...DEFAULT_RUDE, ...(c.rudeWords || [])].map(w => norm(w)).filter(Boolean).some(w => matchWhole(lowR, w));
       if (rude) {
         const cd = Math.max(0, Number(c.respectCooldownMin) || 0) * 60000;
         if (now - (this.rudeWarned.get(flKey) || 0) >= cd && this.isConnected) {
@@ -669,7 +759,7 @@ class Session {
       }
       // si no es saludo, sigue el flujo normal para que el dueño pueda probar preguntas
     }
-    let reply = null, fromTg = false;
+    let reply = null, fromTg = false, fromAi = false;
     // Puente de Telegram: manda el mensaje a un bot de Telegram y usa su respuesta (si está activado).
     if (c.tgBridgeEnabled && c.tgBot && text && isPrivate) {
       this.tgBusy = this.tgBusy || new Set();
@@ -717,7 +807,7 @@ class Session {
       this.topics = this.topics || new Map();
       const tp = this.topics.get(flKey);
       const ctx = tp && Date.now() - tp.at < 10 * 60000 ? tp.words : [];
-      const rule = findRule([...(c.autoReplyRules || []), ...this.knowledge()], text, ctx);
+      const rule = findRule(this.allRules(), text, ctx);
       if (rule) {
         reply = rule.reply;
         const tw = topicWordsOf(rule);
@@ -729,13 +819,13 @@ class Session {
       }
     }
     if (!reply && isPrivate && kind && !text) reply = c.autoReplyMedia || null;  // 2) foto/audio: solo en privado
-    if (!reply && isPrivate) {                               // 3) bienvenida: solo en privado (con descanso)
+    if (!reply && isPrivate && text && !GREETING_RE.test(norm(text))) {  // 3) IA: pregunta que no está en el conocimiento (aunque sea la primera)
+      const ai = await askAI(text, { context: this.aiContext(), history: this.chatHistory(flKey) });
+      if (ai) { reply = ai; fromAi = true; this.greeted.set(jid, now); this.log('🤖 Respuesta de IA para ' + jid.split('@')[0] + '.'); }
+    }
+    if (!reply && isPrivate) {                               // 4) bienvenida: solo en privado (con descanso)
       const cd = Math.max(0, Number(c.autoReplyCooldownMin) || 0) * 60000;
       if (now - (this.greeted.get(jid) || 0) >= cd) { reply = (isOwner && c.ownerWelcome) ? c.ownerWelcome : c.autoReplyWelcome; this.greeted.set(jid, now); }
-    }
-    if (!reply && isPrivate && text) {                       // IA de respaldo: si no hay respuesta en el conocimiento, le pregunta a un modelo abierto (Groq)
-      const ai = await askAI(text, c.aiPrompt || '');
-      if (ai) { reply = ai; this.log('🤖 Respuesta de IA (Groq) para ' + jid.split('@')[0] + '.'); }
     }
     if (!reply && isPrivate && text && c.autoReplyFallback) reply = c.autoReplyFallback;  // no entendió: ofrece opciones
     if (!reply && isGroup) {                                 // lo mencionaron pero sin palabra clave
@@ -744,39 +834,37 @@ class Session {
     }
     if (fromTg && reply && !this.isConnected) { this.log('⚠️ Respuesta de Telegram descartada: WhatsApp está desconectado.'); return; }
     if (!reply || !this.isConnected) return;
+    const literal = fromTg || fromAi;                        // texto de fuera: se manda tal cual, sin comandos audio:/video:
     // variantes: si la respuesta trae "||", elige una al azar para sonar más natural
-    if (!fromTg && reply.includes('||')) {
+    if (!literal && reply.includes('||')) {
       const opts = reply.split('||').map(x => x.trim()).filter(Boolean);
       if (opts.length) reply = opts[Math.floor(Math.random() * opts.length)];
     }
     const tipo = kind === 'imagen' ? 'foto' : (kind || 'mensaje');
-    if (!fromTg) reply = reply.replace(/\{tipo\}/gi, tipo).replace(/\\n/g, '\n');  // \n en el texto = salto de línea real
+    if (!literal) reply = reply.replace(/\{tipo\}/gi, tipo).replace(/\\n/g, '\n');  // \n en el texto = salto de línea real
     this.lastAuto.set(flKey, now);
     const who = jid.split('@')[0];
-    const am = fromTg ? null : /^audio:/i.exec(reply);                       // respuesta tipo audio:nombre.ogg
+    const am = literal ? null : /^audio:/i.exec(reply);                       // respuesta tipo audio:nombre.ogg
     if (am) {
       const name = path.basename(reply.slice(am[0].length).trim());
-      let fp = null;
-      for (const d of [path.join(__dirname, 'audios'), __dirname]) { const c = path.join(d, name); if (fs.existsSync(c)) { fp = c; break; } }
-      if (!fp) { this.log('Audio no encontrado: ' + name + ' (súbelo al repo).'); return; }
-      const mp3 = /\.mp3$/i.test(fp);
+      const media = findMedia(name, 'audios', AUDIO_TYPES);
+      if (!media) { this.log('Audio no encontrado o formato no permitido: ' + name + ' (sube al repo un .ogg, .opus, .mp3 o .m4a).'); return; }
       await this.showTyping(jid, name, 'recording');          // muestra "grabando audio..."
-      await this.sock.sendMessage(jid, { audio: fs.readFileSync(fp), mimetype: mp3 ? 'audio/mpeg' : 'audio/ogg; codecs=opus', ptt: true });
+      await this.sock.sendMessage(jid, { audio: fs.readFileSync(media.file), mimetype: media.mimetype, ptt: true });
       this.log('Audio (' + name + ') enviado a ' + who + '.');
       this.recordMsg(who, text || ('[' + tipo + ']'), reply);
       return;
     }
-    const vm = fromTg ? null : /^video:/i.exec(reply);                       // respuesta tipo video:nombre.mp4  (o  video:nombre.mp4 | texto)
+    const vm = literal ? null : /^video:/i.exec(reply);                       // respuesta tipo video:nombre.mp4  (o  video:nombre.mp4 | texto)
     if (vm) {
       const rest = reply.slice(vm[0].length).trim();
       const [fileRaw, ...capParts] = rest.split('|');
       const name = path.basename(fileRaw.trim());
       const caption = capParts.join('|').trim();
-      let fp = null;
-      for (const d of [path.join(__dirname, 'videos'), __dirname]) { const c = path.join(d, name); if (fs.existsSync(c)) { fp = c; break; } }
-      if (!fp) { this.log('Video no encontrado: ' + name + ' (súbelo al repo).'); return; }
+      const media = findMedia(name, 'videos', VIDEO_TYPES);
+      if (!media) { this.log('Video no encontrado o formato no permitido: ' + name + ' (sube al repo un .mp4).'); return; }
       await this.showTyping(jid, caption || 'video', 'recording');  // muestra "grabando video..."
-      await this.sock.sendMessage(jid, { video: fs.readFileSync(fp), mimetype: 'video/mp4', caption: caption || undefined });
+      await this.sock.sendMessage(jid, { video: fs.readFileSync(media.file), mimetype: media.mimetype, caption: caption || undefined });
       this.log('Video (' + name + ') enviado a ' + who + '.');
       this.recordMsg(who, text || ('[' + tipo + ']'), reply);
       return;
@@ -785,6 +873,27 @@ class Session {
     await this.sock.sendMessage(jid, { text: String(reply) });
     this.log('Respuesta automática enviada a ' + who + '.');
     this.recordMsg(who, text || ('[' + tipo + ']'), reply);
+    if (isPrivate && text && !fromTg) this.rememberChat(flKey, text, reply);
+  }
+
+  // Memoria corta de la plática para la IA: últimos 4 intercambios de los últimos 30 minutos.
+  rememberChat(key, q, a) {
+    const t = Date.now();
+    this.chats.set(key, { at: t, turns: [...this.chatHistory(key), { role: 'user', content: q.slice(0, 500) }, { role: 'assistant', content: String(a).slice(0, 500) }].slice(-8) });
+    if (this.chats.size > 1000) for (const [k, v] of this.chats) if (t - v.at > 30 * 60000) this.chats.delete(k);
+  }
+  chatHistory(key) { const h = this.chats.get(key); return h && Date.now() - h.at < 30 * 60000 ? h.turns : []; }
+  // Datos del negocio de ESTE número para que la IA conteste con ellos.
+  aiContext() {
+    const lines = [];
+    let size = 0;
+    for (const r of this.allRules()) {
+      if (/^(audio|video):/i.test(r.reply)) continue;
+      const l = '- ' + r.match + ': ' + r.reply.split('||')[0].trim();
+      if ((size += l.length) > 8000) break;
+      lines.push(l);
+    }
+    return [String(this.config.aiPrompt || '').trim(), lines.length ? 'Respuestas oficiales del negocio:\n' + lines.join('\n') : ''].filter(Boolean).join('\n\n');
   }
 
   // ---- puente de Telegram ----
@@ -814,13 +923,28 @@ class Session {
   }
 
   // ---- mensaje a contactos ----
+  isOptedOut(...ids) { return ids.some(id => { const k = contactKey(id); return k && this.optOuts.has(k); }); }
+  // Devuelve true si el mensaje era una BAJA/ALTA (funciona aunque las respuestas automáticas estén apagadas).
+  async handleOptOut(m) {
+    const jid = m.key.remoteJid;
+    if (!jid || m.key.fromMe || !/@(s\.whatsapp\.net|lid)$/.test(jid)) return false;
+    const t = norm(this.getText(m)).replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const out = OPTOUT_RE.test(t);
+    const keys = [jid, m.key.senderPn, m.key.senderLid, m.key.remoteJidAlt, m.key.participantPn, m.key.participantLid].map(contactKey).filter(Boolean);
+    if (!out && !(t === 'alta' && keys.some(k => this.optOuts.has(k)))) return false;
+    for (const k of keys) out ? this.optOuts.add(k) : this.optOuts.delete(k);
+    if (!this.deleted) fs.writeFileSync(this.bajaFile, JSON.stringify([...this.optOuts]));
+    this.log((out ? 'Baja' : 'Alta') + ' de envíos: ' + jid.split('@')[0] + '.');
+    if (this.isConnected) await this.sock.sendMessage(jid, { text: out ? '✅ Listo, ya no recibirás nuestros envíos. Si cambias de opinión, escribe ALTA.' : '✅ Listo, volverás a recibir nuestros envíos.' });
+    return true;
+  }
   startBroadcast(text, extra = {}) {
     if (['running', 'paused'].includes(this.broadcast.status)) return { error: 'Ya hay un envío en curso.' };
     const { contacts, invalid } = parseContacts(String(text || ''), this.config.defaultCountryCode);
     const queue = contacts.filter(x => x.number !== this.config.phone);
     if (!queue.length) { this.broadcast.lastError = 'No se encontraron números válidos.'; this.saveBroadcast(); return { error: this.broadcast.lastError }; }
     const prevToday = this.broadcast.day === today() ? this.broadcast.sentToday : 0;
-    this.broadcast = { ...emptyBroadcast(), status: 'running', message: this.config.broadcastMessage + (extra.link ? '\n\n' + extra.link : ''), media: extra.media || null, queue, total: queue.length, day: today(), sentToday: prevToday };
+    this.broadcast = { ...emptyBroadcast(), status: 'running', message: this.config.broadcastMessage + (extra.link ? '\n\n' + extra.link : '') + (/\bbaja\b/i.test(this.config.broadcastMessage) ? '' : '\n\n' + OPTOUT_NOTE), media: extra.media || null, queue, total: queue.length, day: today(), sentToday: prevToday };
     this.saveBroadcast();
     this.log(`Envío a contactos iniciado: ${queue.length} números${invalid ? ` (${invalid} inválidos descartados)` : ''}.`);
     this.runBroadcast();
@@ -857,9 +981,11 @@ class Session {
       if (b().day !== today()) { b().day = today(); b().sentToday = 0; this.saveBroadcast(); }
       if (b().sentToday >= c.broadcastDailyLimit) { await sleep(5 * 60_000); continue; }
       const item = b().queue[0];
+      let skipped = false;                                     // pidió la baja: no se envía ni se espera la pausa
       try {
-        const [res] = await this.sock.onWhatsApp(item.number);
-        if (!res?.exists) b().notOnWhatsApp++;
+        const [res] = this.isOptedOut(item.number) ? [] : await this.sock.onWhatsApp(item.number);
+        if (this.isOptedOut(item.number, res?.jid, res?.lid)) { b().optedOut = (b().optedOut || 0) + 1; skipped = true; }
+        else if (!res?.exists) b().notOnWhatsApp++;
         else { await this.sock.sendMessage(res.jid, this.broadcastContent(item)); b().sent++; b().sentToday++; }
         b().queue.shift();
       } catch (e) {
@@ -871,7 +997,7 @@ class Session {
       if (!b().queue.length) { b().status = 'done'; this.log(`Envío a contactos terminado: ${b().sent} enviados.`); }
       this.saveBroadcast();
       const min = c.broadcastMinDelaySec, max = Math.max(min, c.broadcastMaxDelaySec);
-      if (b().queue.length) await sleep((min + Math.random() * (max - min)) * 1000);
+      if (b().queue.length && !skipped) await sleep((min + Math.random() * (max - min)) * 1000);
     }
   }
 

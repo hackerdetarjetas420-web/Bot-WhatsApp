@@ -18,11 +18,12 @@ const DEFAULT_PROMPT = process.env.IA_PROMPT ||
   '(precios, dirección, horarios, teléfonos): si no los sabes, di que con gusto los ' +
   'confirmas y sugiere dejar su pregunta. Para temas generales sí responde directo.';
 
-async function askAI(userText, extraPrompt = '') {
+// context: datos del negocio · history: mensajes anteriores [{ role, content }]
+async function askAI(userText, { context = '', history = [] } = {}) {
   const key = process.env.OPENAI_API_KEY;
   if (!key || !userText) return null;
 
-  const system = extraPrompt ? (DEFAULT_PROMPT + '\n' + extraPrompt) : DEFAULT_PROMPT;
+  const system = context ? (DEFAULT_PROMPT + '\n\nInformación del negocio (única fuente para sus datos):\n' + context) : DEFAULT_PROMPT;
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 15000);
@@ -37,6 +38,7 @@ async function askAI(userText, extraPrompt = '') {
         max_tokens: 400,
         messages: [
           { role: 'system', content: system },
+          ...history,
           { role: 'user', content: String(userText).slice(0, 1500) }
         ]
       }),

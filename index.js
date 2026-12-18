@@ -505,11 +505,21 @@ app.get('/s/:id', (req, res) => {
     <textarea name="autoReplyFallback" rows="2">${esc(c.autoReplyFallback || '')}</textarea>
     <label>Respuesta cuando mandan una foto, audio o archivo</label>
     <textarea name="autoReplyMedia" rows="2">${esc(c.autoReplyMedia)}</textarea>
+    <label class="chk"><input type="checkbox" name="respectEnabled" ${c.respectEnabled !== false ? 'checked' : ''}> Pedir respeto cuando el cliente escribe groserías</label>
+    <label>Mensaje para pedir respeto</label>
+    <textarea name="respectMessage" rows="2">${esc(c.respectMessage || '')}</textarea>
+    <label>Groserías extra (separadas por coma)</label>
+    <input name="rudeWords" value="${esc((c.rudeWords || []).join(', '))}">
+    <label>Instrucciones para la IA (opcional: tono, giro del negocio, datos que debe saber)</label>
+    <textarea name="aiPrompt" rows="3" maxlength="2000" placeholder="Somos una pizzería en Cancún. Solo entrega a domicilio.">${esc(c.aiPrompt || '')}</textarea>
     <p role="status">📚 <b>${(c.autoReplyRules || []).length}</b> respuesta(s) propias${s.pending.length ? ` · ❓ <b>${s.pending.length}</b> pregunta(s) sin respuesta` : ''} — <a href="/s/${s.id}/conocimiento">Editar conocimiento →</a></p>
     <label>No repetir la bienvenida al mismo contacto (minutos)</label>
     <input name="autoReplyCooldownMin" type="number" min="0" value="${c.autoReplyCooldownMin}">
     ${A ? `<label>Archivo de conocimiento propio (opcional) — aísla la info de este número</label>
-    <input name="knowledgeFile" value="${esc(c.knowledgeFile || '')}" placeholder="ej. kb-dental.txt (vacío = conocimiento general)">
+    <input name="knowledgeFile" value="${esc(c.knowledgeFile || '')}" placeholder="ej. kb-dental.txt">
+    <label>Si no tiene archivo propio, ¿usa tu conocimiento general (conocimiento.txt)?</label>
+    <select name="useGeneralKnowledge">${[['auto', 'Automático: solo mis números, no los de clientes'], ['si', 'Sí, usarlo'], ['no', 'No, solo sus respuestas propias']].map(([v, t]) => `<option value="${v}" ${(c.useGeneralKnowledge || 'auto') === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+    <p><small>Ahora mismo: <b>${c.knowledgeFile ? 'usa su archivo propio' : s.usesGeneral ? 'usa el conocimiento general' : 'solo sus respuestas propias'}</b>.</small></p>
     <hr>
     <label><input type="checkbox" name="tgBridgeEnabled" ${c.tgBridgeEnabled ? 'checked' : ''}> Puente de Telegram: mandar el mensaje a un bot de Telegram y responder con lo que conteste</label>
     <label>Bot de Telegram destino (usuario, ej. @mibot)</label>
@@ -536,7 +546,7 @@ app.get('/s/:id', (req, res) => {
   </form>
 
   <section><h2>Mensaje a contactos</h2>
-    <p>Estado: <b>${bStatus}</b> · Enviados: ${b.sent} de ${b.total} · Pendientes: ${b.queue.length} · Sin WhatsApp: ${b.notOnWhatsApp} · Fallidos: ${b.failed} · Hoy: ${b.sentToday}/${c.broadcastDailyLimit}</p>
+    <p>Estado: <b>${bStatus}</b> · Enviados: ${b.sent} de ${b.total} · Pendientes: ${b.queue.length} · Sin WhatsApp: ${b.notOnWhatsApp} · Dados de baja: ${b.optedOut || 0} · Fallidos: ${b.failed} · Hoy: ${b.sentToday}/${c.broadcastDailyLimit}</p>
     ${b.lastError ? `<p><small>Último error: ${esc(b.lastError)}</small></p>` : ''}
     ${b.media ? `<p><small>Adjunto: ${esc(b.media.name)}</small></p>` : ''}
     ${b.status === 'running' ? `<form method="post" action="/s/${s.id}/broadcast/paused" class="inline"><button>Pausar</button></form>` : ''}
@@ -550,6 +560,7 @@ app.get('/s/:id', (req, res) => {
     <textarea name="kickMessage" rows="6">${esc(c.kickMessage)}</textarea><small id="ccount"></small>
       <label>Código de país para números de 10 dígitos sin +</label><input name="defaultCountryCode" value="${esc(c.defaultCountryCode)}" inputmode="numeric">
       <label>Mensaje ({nombre} = nombre del contacto)</label><textarea name="broadcastMessage" rows="4">${esc(c.broadcastMessage)}</textarea>
+      <p><small>Al final se agrega: “Si ya no quieres recibir mensajes, responde BAJA”. A quien la pida no se le vuelve a enviar${s.optOuts.size ? ' (ya hay bajas registradas)' : ''}.</small></p>
       <label>Enlace (opcional, se agrega al final del mensaje)</label><input name="broadcastLink" type="url" placeholder="https://...">
       <label>Foto, video o archivo (opcional, máximo 15 MB)</label><input type="file" id="mfile">
       <input type="hidden" name="mediaName" id="mname"><input type="hidden" name="mediaType" id="mtype"><input type="hidden" name="mediaData" id="mdata">
@@ -648,11 +659,18 @@ app.post('/s/:id/save', (req, res) => {
     c.telegramBridgeEnabled = b.telegramBridgeEnabled === 'on';
     c.telegramGroupJid = String(b.telegramGroupJid || '').endsWith('@g.us') ? String(b.telegramGroupJid) : '';
     c.knowledgeFile = String(b.knowledgeFile || '').trim();
+    if (['auto', 'si', 'no'].includes(b.useGeneralKnowledge)) c.useGeneralKnowledge = b.useGeneralKnowledge;
     c.tgBridgeEnabled = b.tgBridgeEnabled === 'on';
     c.tgBot = String(b.tgBot || '').trim();
     c.tgCommand = String(b.tgCommand || '{texto}').trim() || '{texto}';
     c.tgDoneText = String(b.tgDoneText || '').trim();
     c.tgWaitWords = String(b.tgWaitWords || '').trim();
+  }
+  if (b.respectMessage !== undefined) {   // formulario con los campos nuevos
+    c.respectEnabled = b.respectEnabled === 'on';
+    c.respectMessage = String(b.respectMessage || '');
+    c.rudeWords = String(b.rudeWords || '').split(',').map(x => x.trim()).filter(Boolean);
+    c.aiPrompt = String(b.aiPrompt || '').trim().slice(0, 2000);
   }
   c.autoReplyEnabled = b.autoReplyEnabled === 'on';
   c.autoReplyGroups = b.autoReplyGroups === 'on';
@@ -697,9 +715,9 @@ app.post('/s/:id/broadcast/start', (req, res) => {
   const c = s.config, b = req.body;
   c.defaultCountryCode = digits(b.defaultCountryCode) || '52';
   c.broadcastMessage = String(b.broadcastMessage || '').trim() || c.broadcastMessage;
-  c.broadcastDailyLimit = Math.max(1, Number(b.broadcastDailyLimit) || 100);
-  c.broadcastMinDelaySec = Math.max(5, Number(b.broadcastMinDelaySec) || 20);
-  c.broadcastMaxDelaySec = Math.max(c.broadcastMinDelaySec, Number(b.broadcastMaxDelaySec) || 45);
+  c.broadcastDailyLimit = Math.max(1, Number(b.broadcastDailyLimit) || 30);
+  c.broadcastMinDelaySec = Math.max(5, Number(b.broadcastMinDelaySec) || 60);
+  c.broadcastMaxDelaySec = Math.max(c.broadcastMinDelaySec, Number(b.broadcastMaxDelaySec) || 120);
   s.save();
   let media = null;
   const raw = String(b.mediaData || '');
