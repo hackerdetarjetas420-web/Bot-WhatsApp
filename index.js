@@ -9,6 +9,7 @@ const tgUser = require('./telegram-user');
 const users = require('./users');
 const perfil = require('./perfil');
 const solicitudes = require('./solicitudes');
+const pagos = require('./pagos');
 
 // Un error suelto de WhatsApp (p. ej. "Connection Closed") ya no tumba todo el servidor.
 process.on('unhandledRejection', e => console.error('[Multi Bot] Error no controlado:', e?.message || e));
@@ -28,11 +29,15 @@ tgUser.init(DATA_DIR);
 
 users.init(DATA_DIR, PANEL_PASSWORD);
 solicitudes.init(DATA_DIR);
+pagos.init(DATA_DIR);
 
 const app = express();
 app.set('trust proxy', 1);   // Render pone un proxy delante: así req.ip es la IP real
 app.use(express.urlencoded({ extended: true, limit: '30mb' }));
 app.get('/healthz', (req, res) => res.send('ok'));
+
+// Botón "Pagar": abre la pasarela del admin. Solo aparece si ya puso su enlace en /pagos.
+const payButton = () => pagos.link() ? `<a class="pay" href="${esc(pagos.link())}" target="_blank" rel="noopener">💳 Pagar</a>` : '';
 
 // ---- Login por pasos ----
 // 1) Pide solo el número.  2a) Si ya tiene cuenta: pide su contraseña.
@@ -244,10 +249,11 @@ const get = (req, res) => {
 const ownerOptions = selected => `<option value="">— Solo yo (admin) —</option>` + users.list().map(u =>
   `<option value="${esc(u.username)}" ${selected === u.username ? 'selected' : ''}>${esc(u.name ? u.name + ' (' + u.username + ')' : u.username)}${u.active ? '' : ' · desactivado'}</option>`).join('');
 const selectStyle = '';
-const topBar = req => `<div class="row" style="justify-content:flex-end;gap:14px;font-size:13px">
+const topBar = req => `<details class="top"><summary>☰ Menú${(req.isAdmin ? solicitudes.openCount() : solicitudes.unseen(req.user.username)) ? ' 🔴' : ''}</summary><nav>
   <small>Sesión: <b>${esc(req.isAdmin ? 'admin' : showPhone(users.displayName(req.user.username)))}</b></small>
-  ${req.isAdmin ? `<a href="/solicitudes">Solicitudes${solicitudes.openCount() ? ` (${solicitudes.openCount()})` : ''}</a><a href="/inventario">Inventario</a><a href="/usuarios">Usuarios</a>` : `<a href="/ayuda">Pedir ayuda${solicitudes.unseen(req.user.username) ? ' 🔴' : ''}</a><a href="/activar">Activar otro número</a>`}<a href="/cuenta">Mi contraseña</a>
-  <form method="post" action="/logout" class="inline"><button class="ghost" style="padding:6px 12px">Salir</button></form></div>`;
+  <a href="/">${req.isAdmin ? 'Todos los números' : 'Mis números'}</a>
+  ${req.isAdmin ? `<a href="/solicitudes">Solicitudes${solicitudes.openCount() ? ` (${solicitudes.openCount()})` : ''}</a><a href="/pagos">Pagos</a><a href="/inventario">Inventario</a><a href="/usuarios">Usuarios</a>` : `<a href="/ayuda">Pedir ayuda${solicitudes.unseen(req.user.username) ? ' 🔴' : ''}</a><a href="/activar">Activar otro número</a>`}<a href="/cuenta">Mi contraseña</a>
+  <form method="post" action="/logout"><button class="ghost">Salir</button></form></nav></details>`;
 
 function rentalBadge(s) {
   if (!s.config.active) return '<span class="badge off">Pausado</span>';
@@ -318,6 +324,21 @@ hr{border:0;border-top:1px solid var(--line)}
 .chk{display:flex;align-items:center;font-weight:500}
 .log{white-space:pre-wrap;font-size:12px;line-height:1.7;color:#D6D6DA;background:#080808;border:1px solid rgba(255,40,52,.3);border-radius:12px;padding:14px;max-height:280px;overflow:auto;}
 p[role=status]{padding:10px 12px;background:rgba(255,30,45,.08);border:1px solid var(--line);border-radius:10px;}
+.pay{display:flex;align-items:center;justify-content:center;min-height:50px;margin:12px 0;padding:12px 18px;border:1px solid rgba(255,90,100,.7);border-radius:11px;background:linear-gradient(180deg,#D10A16,#A3060F);color:#fff;font-size:16px;font-weight:800}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin:10px 0 22px}
+.tile{display:flex;align-items:center;gap:14px;min-height:64px;padding:12px 16px;background:linear-gradient(150deg,rgba(26,8,10,.92),rgba(10,10,10,.94));border:1px solid var(--line);border-radius:14px;color:#fff}
+.tile .ic{font-size:24px;width:30px;text-align:center;flex:none}
+.tile span:nth-child(2){flex:1;min-width:0}
+.tile b,.tile small{display:block}.tile small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mt{margin:22px 0 0}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 14px}
+.tabs a{padding:9px 14px;border:1px solid var(--line);border-radius:999px;color:#CFCFD3;font-size:13px;font-weight:650}
+.tabs a.on{background:var(--red-dark);color:#fff;border-color:var(--red-hi)}
+.top{margin:0 0 14px}.top summary{width:max-content;margin-left:auto;cursor:pointer;list-style:none;padding:9px 15px;border:1px solid var(--line);border-radius:11px;font-weight:700}
+.top summary::-webkit-details-marker{display:none}
+.top nav{display:grid;gap:2px;margin-top:8px;padding:12px 16px;border:1px solid var(--line);border-radius:14px;background:#0C0607}
+.top nav a{padding:11px 0;border-bottom:1px solid rgba(255,40,52,.18);color:#fff}.top nav form{margin-top:10px}
+section h3{font-size:15px;margin:18px 0 8px;color:#fff}
 summary::marker{color:var(--red-hi)}
 .auth{min-height:calc(100svh - 120px);display:flex;flex-direction:column;justify-content:center;max-width:440px;margin:0 auto;padding:10px 0 30px}
 .auth section{margin:22px 0 0}
@@ -367,11 +388,9 @@ app.get('/', (req, res) => {
          </form>`}
     <p><small>Esto conecta UNA cuenta de Telegram que el bot usa para consultar a tu bot de Telegram. Luego, en cada número, activa el puente y pon el bot destino.</small></p>
   </section>`;
-  res.send(page('Multi Bot', `${topBar(req)}
-  <h1>${BRAND}</h1><p>Todos tus números de WhatsApp en un solo panel.</p>
-  <div class="stats"><div class="stat"><b>${list.length}</b>Números</div><div class="stat"><b>${connected}</b>Conectados</div><div class="stat"><b>${soon}</b>Por vencer (≤3 días)</div><div class="stat"><b>${expired}</b>Vencidos</div><a class="stat" href="/inventario" style="color:inherit"><b>${stock}</b>En inventario</a></div>
-  <section><h2>Mis números</h2><div class="cards">${cards}</div></section>
-  <section><h2>Agregar número</h2><p><small>Para vender eSIMs con código de acceso usa <a href="/inventario">Inventario</a>.</small></p>
+  if (req.query.ver === 'agregar' || req.query.ver === 'telegram') return res.send(page('Multi Bot', `${topBar(req)}
+  <p><a href="/">← Todos los números</a></p>
+  ${req.query.ver === 'agregar' ? `<section><h2>Agregar número</h2><p><small>Para vender eSIMs con código de acceso usa <a href="/inventario">Inventario</a>.</small></p>
     <form method="post" action="/sessions">
       <label>Nombre (para identificarlo)</label><input name="name" placeholder="Ej. eSIM 01" required>
       <label>Cliente que lo renta</label><input name="client" placeholder="Ej. Juan Pérez">
@@ -381,8 +400,13 @@ app.get('/', (req, res) => {
       <button>Crear y mostrar QR</button>
     </form>
     <p><small>Después de crearlo, escanea el QR con el teléfono de ese número (WhatsApp → Dispositivos vinculados).</small></p>
-  </section>
-  ${tgBox}`));
+  </section>` : tgBox}`));
+  res.send(page('Multi Bot', `${topBar(req)}
+  <h1>${BRAND}</h1><p>Todos tus números de WhatsApp en un solo panel.</p>
+  <div class="stats"><div class="stat"><b>${list.length}</b>Números</div><div class="stat"><b>${connected}</b>Conectados</div><div class="stat"><b>${soon}</b>Por vencer (≤3 días)</div><div class="stat"><b>${expired}</b>Vencidos</div><a class="stat" href="/inventario" style="color:inherit"><b>${stock}</b>En inventario</a></div>
+  <section><h2>Mis números</h2><div class="cards">${cards}</div></section>
+  <nav class="tiles"><a class="tile" href="/?ver=agregar"><span class="ic">➕</span><span><b>Agregar número</b><small>Conectar un WhatsApp nuevo</small></span></a>
+  <a class="tile" href="/?ver=telegram"><span class="ic">✈️</span><span><b>Telegram</b><small>${esc(tgUser.status())}</small></span></a></nav>`));
 });
 
 const cleanOwner = v => { const u = String(v || '').trim().toLowerCase(); return users.exists(u) ? u : ''; };
@@ -404,7 +428,7 @@ app.post('/sessions', adminOnly, (req, res) => {
   sessions.set(id, s);
   s.log('Número creado.');
   s.connect();
-  res.redirect('/s/' + id);
+  res.redirect('/s/' + id + '?ver=conexion&modo=qr');
 });
 
 // ---- Página de cada número ----
@@ -450,63 +474,15 @@ app.get('/s/:id', (req, res) => {
   const bStatus = { idle: 'Sin envío', running: 'Enviando…', paused: 'En pausa', done: 'Terminado', cancelled: 'Cancelado' }[b.status] || b.status;
   const bActive = ['running', 'paused'].includes(b.status);
   const A = req.isAdmin;
-  res.send(page(s.label, `${topBar(req)}
-  <p><a href="/">← ${A ? 'Todos los números' : 'Mis números'}</a></p>
-  <h1>${esc(s.label)}</h1>
-  <p>${connBadge(s)} ${rentalBadge(s)} ${c.client ? '· ' + esc(c.client) : ''}</p>
-  ${req.query.bienvenida ? `<p role="status">🎉 ¡Listo! Tu número quedó activado${c.expiresAt ? ' hasta el <b>' + fmtDate(c.expiresAt) + '</b>' : ''}. Abre WhatsApp en tu eSIM y vincúlalo abajo en <b>Conexión</b> con el QR o con el código de vinculación.</p>` : ''}
-  ${inStock(s) ? `<p role="status">📦 En inventario: código <b>${esc(c.activation.code)}</b>. Se conecta cuando el cliente lo active.</p>` : ''}
-  ${!s.rentalOk ? `<p role="status">⏸️ Este número está ${c.active ? 'vencido' : 'pausado'}: no envía avisos, no modera y no manda mensajes a contactos. Sigue conectado para que al renovar funcione al instante.</p>` : ''}
-
-  ${inStock(s) ? '' : `<section><h2>🤖 ${c.profile ? 'Tu bot' : 'Configura tu bot'}</h2>
-    <p>${c.profile ? `Contesta como <b>${esc(c.profile.negocio || s.label)}</b>.` : 'Contesta unas preguntas sobre tu negocio y el bot aprende a responder por ti.'}</p>
-    <div class="row"><a href="/s/${s.id}/configurar"><button type="button">${c.profile ? 'Cambiar cómo responde' : 'Empezar'}</button></a>
-    <a href="/s/${s.id}/conocimiento"><button type="button" class="ghost">Probar y enseñar</button></a>
-    ${A ? '' : `<a href="/ayuda?numero=${s.id}"><button type="button" class="ghost">Pedir ayuda</button></a>`}</div>
-  </section>`}
-
-  <section><h2>Renta</h2>
-    <p>Vence: <b>${fmtDate(c.expiresAt)}</b>${s.daysLeft !== null ? ` (${s.daysLeft > 0 ? 'faltan ' + s.daysLeft + ' días' : 'vencido'})` : ''}</p>
-    ${!A ? '<p><small>Para renovar o pausar este número, contacta al administrador.</small></p>' : `
-    <form method="post" action="/s/${s.id}/extend" class="inline"><input type="hidden" name="days" value="30"><button>+30 días</button></form>
-    <form method="post" action="/s/${s.id}/extend" class="inline"><input type="hidden" name="days" value="7"><button class="ghost">+7 días</button></form>
-    <form method="post" action="/s/${s.id}/toggle" class="inline"><button class="ghost">${c.active ? 'Pausar número' : 'Reactivar número'}</button></form>
-    <form method="post" action="/s/${s.id}/rental">
-      <label>Nombre</label><input name="name" value="${esc(c.name)}">
-      <label>Cliente</label><input name="client" value="${esc(c.client)}">
-      <label>Usuario que lo puede ver y configurar</label><select name="owner" style="${selectStyle}">${ownerOptions(c.owner || '')}</select>
-      <label>Fecha de vencimiento (vacío = sin vencimiento)</label><input name="expiresAt" type="date" value="${toInputDate(c.expiresAt)}">
-      <label>Notas</label><textarea name="notes" rows="2">${esc(c.notes)}</textarea>
-      <button>Guardar renta</button>
-    </form>`}
-  </section>
-
-  <section><h2>Conexión</h2>${conn}
-    ${s.isConnected || s.needsRelink || s.registered ? `    <form method="post" action="/s/${s.id}/reset" onsubmit="return confirm('¿Desvincular este número y conectar otro? Se conservan grupos, reglas y la renta.')" style="margin-top:12px"><button class="warnb">Desvincular y conectar otro número</button></form>
-    <p><small>Úsalo si banean el número o cambias de eSIM. Luego agrega el número nuevo a los grupos y hazlo administrador.</small></p>` : ''}
-  </section>
-
-  <form method="post" action="/s/${s.id}/save">
-  <section><h2>Grupos y avisos (${c.groupJids.length})</h2>
-    <p><small>Marca los grupos donde este número enviará avisos y moderará.</small></p><div class="grps">${groups}</div>
-    <label>Intervalo de avisos (minutos)</label><input name="intervalMinutes" type="number" min="1" value="${c.intervalMinutes}">
-    <label>Mensaje automático</label><textarea name="scheduledMessage" rows="3">${esc(c.scheduledMessage)}</textarea>
-  </section>
-  ${A ? `<section><h2>Puente de Telegram</h2>
-    <p><small>Reenvía a un grupo de WhatsApp los mensajes que llegan a tu canal de Telegram.</small></p>
-    <label>Grupo de WhatsApp donde se reenvían</label>
-    <select name="telegramGroupJid" style="${selectStyle}">
-      <option value="">— Ninguno —</option>
-      ${s.groupList.map(g => `<option value="${esc(g.id)}" ${c.telegramGroupJid === g.id ? 'selected' : ''}>${esc(g.subject)}</option>`).join('')}
-    </select>
-    <label class="chk"><input type="checkbox" name="telegramBridgeEnabled" ${c.telegramBridgeEnabled ? 'checked' : ''}> Reenviar los mensajes de Telegram a ese grupo</label>
-  </section>` : ''}
-  <section><h2>Respuestas automáticas</h2>
+  // Cada parte se abre desde el menú: { icono, nombre, resumen, html } o { href } si tiene su propia página.
+  const on = v => v ? 'Activado' : 'Apagado';
+  const VIEWS = {
+    configurar: { icon: '🏪', name: 'Configura tu bot', info: () => c.profile ? 'Contesta como ' + (c.profile.negocio || s.label) : 'Empieza aquí: datos de tu negocio', href: `/s/${s.id}/configurar` },
+    conocimiento: { icon: '📚', name: 'Enseñarle respuestas', info: () => (c.autoReplyRules || []).length + ' respuestas guardadas', href: `/s/${s.id}/conocimiento` },
+    pendientes: { icon: '❓', name: 'Preguntas sin contestar', info: () => s.pending.length ? s.pending.length + ' por enseñar' : 'Nada pendiente', href: `/s/${s.id}/conocimiento?ver=pendientes` },
+    respuestas: { icon: '💬', name: 'Respuestas automáticas', info: () => on(c.autoReplyEnabled), html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="respuestas"><section><h2>Respuestas automáticas</h2>
     <p><small>El bot responde solo a los clientes que te escriben al privado de este número.</small></p>
     <label class="chk"><input type="checkbox" name="autoReplyEnabled" ${c.autoReplyEnabled ? 'checked' : ''}> Activar respuestas automáticas</label>
-    <label class="chk"><input type="checkbox" name="autoReplyGroups" ${c.autoReplyGroups ? 'checked' : ''}> Responder en los grupos marcados, solo cuando lo mencionen con @ o respondan a sus mensajes</label>
-    <label>En grupos: respuesta corta cuando lo mencionan sin una pregunta clara</label>
-    <input name="autoReplyGroupHint" value="${esc(c.autoReplyGroupHint)}">
     <label>Mensaje de bienvenida (la primera vez que escriben)</label>
     <textarea name="autoReplyWelcome" rows="3">${esc(c.autoReplyWelcome)}</textarea>
     <label>Mensaje para el DUEÑO (cuando escribe un número de "admin": se presenta en vez de vender)</label>
@@ -515,47 +491,49 @@ app.get('/s/:id', (req, res) => {
     <textarea name="autoReplyFallback" rows="2">${esc(c.autoReplyFallback || '')}</textarea>
     <label>Respuesta cuando mandan una foto, audio o archivo</label>
     <textarea name="autoReplyMedia" rows="2">${esc(c.autoReplyMedia)}</textarea>
+    <label>No repetir la bienvenida al mismo contacto (minutos)</label>
+    <input name="autoReplyCooldownMin" type="number" min="0" value="${c.autoReplyCooldownMin}">
+    <label>Instrucciones para la IA (opcional: tono, giro del negocio, datos que debe saber)</label>
+    <textarea name="aiPrompt" rows="3" maxlength="2000" placeholder="Somos una pizzería en Cancún. Solo entrega a domicilio.">${esc(c.aiPrompt || '')}</textarea>
+    <button>Guardar</button></section></form>` },
+    respeto: { icon: '🙅', name: 'Filtro de groserías', info: () => on(c.respectEnabled !== false), html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="respeto"><section><h2>Filtro de groserías</h2>
+    <p><small>Qué hace el bot cuando un cliente le escribe con insultos.</small></p>
     <label class="chk"><input type="checkbox" name="respectEnabled" ${c.respectEnabled !== false ? 'checked' : ''}> Pedir respeto cuando el cliente escribe groserías</label>
     <label>Mensaje para pedir respeto</label>
     <textarea name="respectMessage" rows="2">${esc(c.respectMessage || '')}</textarea>
     <label>Groserías extra (separadas por coma)</label>
     <input name="rudeWords" value="${esc((c.rudeWords || []).join(', '))}">
-    <label>Instrucciones para la IA (opcional: tono, giro del negocio, datos que debe saber)</label>
-    <textarea name="aiPrompt" rows="3" maxlength="2000" placeholder="Somos una pizzería en Cancún. Solo entrega a domicilio.">${esc(c.aiPrompt || '')}</textarea>
-    <p role="status">📚 <b>${(c.autoReplyRules || []).length}</b> respuesta(s) propias${s.pending.length ? ` · ❓ <b>${s.pending.length}</b> pregunta(s) sin respuesta` : ''} — <a href="/s/${s.id}/conocimiento">Editar conocimiento →</a></p>
-    <label>No repetir la bienvenida al mismo contacto (minutos)</label>
-    <input name="autoReplyCooldownMin" type="number" min="0" value="${c.autoReplyCooldownMin}">
-    ${A ? `<label>Archivo de conocimiento propio (opcional) — aísla la info de este número</label>
-    <input name="knowledgeFile" value="${esc(c.knowledgeFile || '')}" placeholder="ej. kb-dental.txt">
-    <label>Si no tiene archivo propio, ¿usa tu conocimiento general (conocimiento.txt)?</label>
-    <select name="useGeneralKnowledge">${[['auto', 'Automático: solo mis números, no los de clientes'], ['si', 'Sí, usarlo'], ['no', 'No, solo sus respuestas propias']].map(([v, t]) => `<option value="${v}" ${(c.useGeneralKnowledge || 'auto') === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
-    <p><small>Ahora mismo: <b>${c.knowledgeFile ? 'usa su archivo propio' : s.usesGeneral ? 'usa el conocimiento general' : 'solo sus respuestas propias'}</b>.</small></p>
-    <hr>
-    <label><input type="checkbox" name="tgBridgeEnabled" ${c.tgBridgeEnabled ? 'checked' : ''}> Puente de Telegram: mandar el mensaje a un bot de Telegram y responder con lo que conteste</label>
-    <label>Bot de Telegram destino (usuario, ej. @mibot)</label>
-    <input name="tgBot" value="${esc(c.tgBot || '')}" placeholder="@mibot">
-    <label>Qué mandarle al bot ({texto} = el mensaje del cliente)</label>
-    <input name="tgCommand" value="${esc(c.tgCommand || '{texto}')}" placeholder="{texto}  o  /comando {texto}">
-    <label>Frase fija del resultado final (opcional, ej. CONSULTA COMPLETADA)</label>
-    <input name="tgDoneText" value="${esc(c.tgDoneText || '')}" placeholder="vacío = detectar solo">
-    <label>Palabras de espera del bot (opcional, separadas por coma; vacío = las de siempre)</label>
-    <input name="tgWaitWords" value="${esc(c.tgWaitWords || '')}" placeholder="procesando, iniciando, consultando">
-    <p><small>Requiere haber iniciado sesión de Telegram en la página principal.</small></p>` : ''}
-  </section>
-  <section><h2>Moderación</h2>
+    <button>Guardar</button></section></form>` },
+    grupos: { icon: '👥', name: 'Elegir grupos', info: () => c.groupJids.length + (c.groupJids.length === 1 ? ' grupo elegido' : ' grupos elegidos'), html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="grupos"><section><h2>Elegir grupos</h2>
+    <p><small>Marca los grupos donde este número enviará avisos y moderará.</small></p>
+    <div class="grps">${groups}</div>
+    <label class="chk"><input type="checkbox" name="enabled" ${c.enabled ? 'checked' : ''}> Avisos y moderación activos</label>
+    <label class="chk"><input type="checkbox" name="autoReplyGroups" ${c.autoReplyGroups ? 'checked' : ''}> Responder en los grupos marcados, solo cuando lo mencionen con @ o respondan a sus mensajes</label>
+    <label>En grupos: respuesta corta cuando lo mencionan sin una pregunta clara</label>
+    <input name="autoReplyGroupHint" value="${esc(c.autoReplyGroupHint)}">
+    <button>Guardar</button></section></form>` },
+    avisos: { icon: '⏰', name: 'Programar mensajes', info: () => c.enabled && c.groupJids.length && c.scheduledMessage ? 'Cada ' + c.intervalMinutes + ' min' : 'Sin enviar', html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="avisos"><section><h2>Programar mensajes</h2>
+    <p><small>El mismo mensaje se repite en tus grupos cada cierto tiempo. Déjalo vacío para no enviar nada.</small></p>
+    ${c.groupJids.length ? '' : `<p role="status">Primero <a href="/s/${s.id}?ver=grupos">elige tus grupos</a>.</p>`}
+    ${c.enabled ? '' : `<p role="status">Los avisos y la moderación están apagados. Se encienden en <a href="/s/${s.id}?ver=grupos">Elegir grupos</a>.</p>`}
+    <label>Intervalo de avisos (minutos)</label><input name="intervalMinutes" type="number" min="1" value="${c.intervalMinutes}">
+    <label>Mensaje automático</label><textarea name="scheduledMessage" rows="3">${esc(c.scheduledMessage)}</textarea>
+    <button>Guardar</button></section></form>` },
+    moderacion: { icon: '🛡️', name: 'Moderación', info: () => c.enabled && c.groupJids.length ? 'Activada' : 'Apagada', html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="moderacion"><section><h2>Moderación</h2>
+    <p><small>El bot borra el mensaje, advierte y, si insisten, expulsa. Necesita ser administrador del grupo.</small></p>
+    ${c.groupJids.length ? '' : `<p role="status">Primero <a href="/s/${s.id}?ver=grupos">elige tus grupos</a>.</p>`}
+    ${c.enabled ? '' : `<p role="status">Los avisos y la moderación están apagados. Se encienden en <a href="/s/${s.id}?ver=grupos">Elegir grupos</a>.</p>`}
     <label>Palabras prohibidas (separadas por coma)</label><input name="blockedWords" value="${esc(c.blockedWords.join(', '))}">
     <label class="chk"><input type="checkbox" name="blockLinks" ${c.blockLinks ? 'checked' : ''}> Bloquear enlaces</label>
     <label>Máximo de mensajes por ventana</label><input name="maxMessagesPerWindow" type="number" min="2" value="${c.maxMessagesPerWindow}">
     <label>Ventana en segundos</label><input name="windowSeconds" type="number" min="1" value="${c.windowSeconds}">
     <label>Advertencias antes de expulsar</label><input name="warningsBeforeKick" type="number" min="0" value="${c.warningsBeforeKick}">
     <label>Números protegidos (con código de país, separados por coma)</label><input name="adminNumbers" value="${esc(c.adminNumbers.join(', '))}">
-    <label class="chk"><input type="checkbox" name="enabled" ${c.enabled ? 'checked' : ''}> Avisos y moderación activos</label>
+    <label>Mensaje de expulsión (usa {nombre}, {numero}, {id}, {alias}, {motivo})</label>
+    <textarea name="kickMessage" rows="6">${esc(c.kickMessage)}</textarea>
     <label class="chk"><input type="checkbox" name="binCommandEnabled" ${c.binCommandEnabled ? 'checked' : ''}> Comando .bin activo (ej. “.bin 457173”: banco, marca, tipo y país)</label>
-    <button>Guardar configuración</button>
-  </section>
-  </form>
-
-  <section><h2>Mensaje a contactos</h2>
+    <button>Guardar</button></section></form>` },
+    contactos: { icon: '📣', name: 'Mensaje a contactos', info: () => bActive ? bStatus + ' ' + b.sent + ' de ' + b.total : bStatus, html: () => `<section><h2>Mensaje a contactos</h2>
     <p>Estado: <b>${bStatus}</b> · Enviados: ${b.sent} de ${b.total} · Pendientes: ${b.queue.length} · Sin WhatsApp: ${b.notOnWhatsApp} · Dados de baja: ${b.optedOut || 0} · Fallidos: ${b.failed} · Hoy: ${b.sentToday}/${c.broadcastDailyLimit}</p>
     ${b.lastError ? `<p><small>Último error: ${esc(b.lastError)}</small></p>` : ''}
     ${b.media ? `<p><small>Adjunto: ${esc(b.media.name)}</small></p>` : ''}
@@ -566,8 +544,7 @@ app.get('/s/:id', (req, res) => {
       <label>Archivo de contactos (.vcf o .csv) — opcional</label><input type="file" id="cfile" accept=".vcf,.csv,.txt,text/vcard,text/csv">
       <label>Contactos (uno por línea; “Nombre | +52 998 123 4567” o solo el número)</label>
       <textarea name="contacts" id="ctext" rows="5" placeholder="+52 998 123 4567&#10;Ana | +1 305 555 0123"></textarea>
-    <label>Mensaje de expulsión (usa {nombre}, {numero}, {id}, {alias}, {motivo})</label>
-    <textarea name="kickMessage" rows="6">${esc(c.kickMessage)}</textarea><small id="ccount"></small>
+      <small id="ccount"></small>
       <label>Código de país para números de 10 dígitos sin +</label><input name="defaultCountryCode" value="${esc(c.defaultCountryCode)}" inputmode="numeric">
       <label>Mensaje ({nombre} = nombre del contacto)</label><textarea name="broadcastMessage" rows="4">${esc(c.broadcastMessage)}</textarea>
       <p><small>Al final se agrega: “Si ya no quieres recibir mensajes, responde BAJA”. A quien la pida no se le vuelve a enviar${s.optOuts.size ? ' (ya hay bajas registradas)' : ''}.</small></p>
@@ -615,57 +592,149 @@ app.get('/s/:id', (req, res) => {
         t.value=(t.value?t.value+'\\n':'')+s;count();};r.readAsText(file);});
     })();
     </script>`}
-  </section>
-
-  <section><h2>Descripción del perfil</h2>
-    <form method="post" action="/s/${s.id}/profile"><label>“Info” del número (máx. 139 caracteres)</label>
-    <input name="profileStatus" maxlength="139" value="${esc(c.profileStatus)}"><button>Guardar y aplicar</button></form>
-  </section>
-
-  <section><h2>Actividad reciente</h2><div class="log">${esc(s.logs.join('\n')) || 'Sin actividad todavía.'}</div></section>
-
-  <section><h2>Registro de mensajes</h2>
+  </section>` },
+    historial: { icon: '🗂️', name: 'Historial', info: () => 'Mensajes contestados y actividad', html: () => `<section><h2>Registro de mensajes</h2>
     <p><small>Lo que te preguntan los clientes y lo que contestó el bot. Útil para ver qué conviene responder mejor.</small></p>
     ${(s.msgLog && s.msgLog.length)
       ? `<div class="log">${esc(s.msgLog.slice(0, 40).map(x => '[' + new Date(x.at).toLocaleString('es-MX', { timeZone: 'America/Cancun', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + '] +' + x.who + '\n❓ ' + x.q + '\n💬 ' + x.a).join('\n\n──────────\n\n'))}</div>
     <form method="post" action="/s/${s.id}/mensajes/clear" onsubmit="return confirm('¿Vaciar el registro de mensajes de este número?')" style="margin-top:12px"><button class="ghost">Vaciar registro</button></form>`
       : '<p><small>Todavía no hay mensajes registrados. Aparecerán aquí cuando el bot empiece a responder.</small></p>'}
   </section>
-
-  ${A ? `<section><h2>Eliminar número</h2>
+  <section><h2>Actividad reciente</h2><div class="log">${esc(s.logs.join('\n')) || 'Sin actividad todavía.'}</div></section>` },
+    conexion: { icon: '🔗', name: 'Conexión', info: () => s.connection, html: () => `<section><h2>Conexión</h2>${conn}
+    ${s.isConnected || s.needsRelink || s.registered ? `    <form method="post" action="/s/${s.id}/reset" onsubmit="return confirm('¿Desvincular este número y conectar otro? Se conservan grupos, reglas y la renta.')" style="margin-top:12px"><button class="warnb">Desvincular y conectar otro número</button></form>
+    <p><small>Úsalo si banean el número o cambias de eSIM. Luego agrega el número nuevo a los grupos y hazlo administrador.</small></p>` : ''}
+  </section>` },
+    perfil: { icon: '📝', name: 'Descripción del perfil', info: () => c.profileStatus || 'Sin descripción', html: () => `<section><h2>Descripción del perfil</h2>
+    <form method="post" action="/s/${s.id}/profile"><label>“Info” del número (máx. 139 caracteres)</label>
+    <input name="profileStatus" maxlength="139" value="${esc(c.profileStatus)}"><button>Guardar y aplicar</button></form>
+  </section>` },
+    renta: { icon: '📅', name: 'Renta', info: () => c.expiresAt ? 'Vence: ' + fmtDate(c.expiresAt) : 'Sin vencimiento', html: () => `<section><h2>Renta</h2>
+    <p>Vence: <b>${fmtDate(c.expiresAt)}</b>${s.daysLeft !== null ? ` (${s.daysLeft > 0 ? 'faltan ' + s.daysLeft + ' días' : 'vencido'})` : ''}</p>
+    ${!A ? '<p><small>Para renovar o pausar este número, contacta al administrador.</small></p>' + (pagos.link() ? payButton() + `<p><a href="/ayuda?numero=${s.id}&tipo=renta">¿Ya pagaste? Avísanos para renovar →</a></p>` : '') : `
+    <form method="post" action="/s/${s.id}/extend" class="inline"><input type="hidden" name="days" value="30"><button>+30 días</button></form>
+    <form method="post" action="/s/${s.id}/extend" class="inline"><input type="hidden" name="days" value="7"><button class="ghost">+7 días</button></form>
+    <form method="post" action="/s/${s.id}/toggle" class="inline"><button class="ghost">${c.active ? 'Pausar número' : 'Reactivar número'}</button></form>
+    <form method="post" action="/s/${s.id}/rental">
+      <label>Nombre</label><input name="name" value="${esc(c.name)}">
+      <label>Cliente</label><input name="client" value="${esc(c.client)}">
+      <label>Usuario que lo puede ver y configurar</label><select name="owner" style="${selectStyle}">${ownerOptions(c.owner || '')}</select>
+      <label>Fecha de vencimiento (vacío = sin vencimiento)</label><input name="expiresAt" type="date" value="${toInputDate(c.expiresAt)}">
+      <label>Notas</label><textarea name="notes" rows="2">${esc(c.notes)}</textarea>
+      <button>Guardar renta</button>
+    </form>`}
+  </section>` },
+    ayuda: { icon: '🙋', name: 'Pedir ayuda', info: () => 'Escríbenos directo', href: `/ayuda?numero=${s.id}` },
+    avanzado: { icon: '⚙️', name: 'Opciones avanzadas', info: () => 'Conocimiento y Telegram', html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="avanzado"><section><h2>Opciones avanzadas</h2>
+    <p><small>Solo tú (admin) ves esta parte.</small></p>
+    <h3>Conocimiento</h3>
+    <label>Archivo de conocimiento propio (opcional) — aísla la info de este número</label>
+    <input name="knowledgeFile" value="${esc(c.knowledgeFile || '')}" placeholder="ej. kb-dental.txt">
+    <label>Si no tiene archivo propio, ¿usa tu conocimiento general (conocimiento.txt)?</label>
+    <select name="useGeneralKnowledge">${[['auto', 'Automático: solo mis números, no los de clientes'], ['si', 'Sí, usarlo'], ['no', 'No, solo sus respuestas propias']].map(([v, t]) => `<option value="${v}" ${(c.useGeneralKnowledge || 'auto') === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+    <p><small>Ahora mismo: <b>${c.knowledgeFile ? 'usa su archivo propio' : s.usesGeneral ? 'usa el conocimiento general' : 'solo sus respuestas propias'}</b>.</small></p>
+    <hr><h3>Telegram: canal → grupo de WhatsApp</h3>
+    <p><small>Reenvía a un grupo de WhatsApp los mensajes que llegan a tu canal de Telegram.</small></p>
+    <label>Grupo de WhatsApp donde se reenvían</label>
+    <select name="telegramGroupJid" style="${selectStyle}">
+      <option value="">— Ninguno —</option>
+      ${s.groupList.map(g => `<option value="${esc(g.id)}" ${c.telegramGroupJid === g.id ? 'selected' : ''}>${esc(g.subject)}</option>`).join('')}
+    </select>
+    <label class="chk"><input type="checkbox" name="telegramBridgeEnabled" ${c.telegramBridgeEnabled ? 'checked' : ''}> Reenviar los mensajes de Telegram a ese grupo</label>
+    <hr><h3>Telegram: consultar a un bot</h3>
+    <label><input type="checkbox" name="tgBridgeEnabled" ${c.tgBridgeEnabled ? 'checked' : ''}> Puente de Telegram: mandar el mensaje a un bot de Telegram y responder con lo que conteste</label>
+    <label>Bot de Telegram destino (usuario, ej. @mibot)</label>
+    <input name="tgBot" value="${esc(c.tgBot || '')}" placeholder="@mibot">
+    <label>Qué mandarle al bot ({texto} = el mensaje del cliente)</label>
+    <input name="tgCommand" value="${esc(c.tgCommand || '{texto}')}" placeholder="{texto}  o  /comando {texto}">
+    <label>Frase fija del resultado final (opcional, ej. CONSULTA COMPLETADA)</label>
+    <input name="tgDoneText" value="${esc(c.tgDoneText || '')}" placeholder="vacío = detectar solo">
+    <label>Palabras de espera del bot (opcional, separadas por coma; vacío = las de siempre)</label>
+    <input name="tgWaitWords" value="${esc(c.tgWaitWords || '')}" placeholder="procesando, iniciando, consultando">
+    <p><small>Requiere haber iniciado sesión de Telegram en <a href="/?ver=telegram">Telegram</a>.</small></p>
+    <button>Guardar</button></section></form>` },
+    eliminar: { icon: '🗑️', name: 'Eliminar número', info: () => 'Borrarlo del bot', html: () => `<section><h2>Eliminar número</h2>
     <p><small>Desvincula el número y borra su configuración del bot. No se puede deshacer.</small></p>
     <form method="post" action="/s/${s.id}/delete" onsubmit="return confirm('¿Eliminar ${esc(s.label).replace(/'/g, '')} del bot? No se puede deshacer.')"><button class="danger">Eliminar número</button></form>
-  </section>` : ''}`, waiting ? 20 : 0));
+  </section>` },
+  };
+  const MENU = [
+    ['Tu bot', ['configurar', 'conocimiento', 'pendientes', 'respuestas', 'respeto']],
+    ['Grupos', ['grupos', 'avisos', 'moderacion']],
+    ['Mensajes', ['contactos', 'historial']],
+    ['Este número', ['conexion', 'perfil', 'renta', ...(A ? ['avanzado', 'eliminar'] : ['ayuda'])]]
+  ];
+  const allowed = new Set(MENU.flatMap(([, keys]) => keys));
+  const ver = String(req.query.ver || '');
+  const view = allowed.has(ver) && Object.hasOwn(VIEWS, ver) && VIEWS[ver].html ? VIEWS[ver] : null;
+  if (inStock(s) && ver && !['renta', 'eliminar'].includes(ver)) return res.redirect('/s/' + s.id);
+  if (view) return res.send(page(view.name + ' · ' + s.label, `${topBar(req)}
+  <p><a href="/s/${s.id}">← Menú de ${esc(s.label)}</a></p>
+  ${req.query.ok ? '<p role="status">✅ Guardado.</p>' : ''}
+  ${view.html()}`, ver === 'conexion' && waiting ? 20 : 0));
+  const tile = k => { const v = VIEWS[k]; return `<a class="tile" href="${v.href || `/s/${s.id}?ver=${k}`}"><span class="ic">${v.icon}</span><span><b>${v.name}</b><small>${esc(v.info())}</small></span>${k === 'pendientes' && s.pending.length ? `<span class="badge warn">${s.pending.length}</span>` : ''}</a>`; };
+  const menu = inStock(s) ? [['Este número', ['renta', 'eliminar']]] : MENU;
+  res.send(page(s.label, `${topBar(req)}
+  <p><a href="/">← ${A ? 'Todos los números' : 'Mis números'}</a></p>
+  <h1>${esc(s.label)}</h1>
+  <p>${connBadge(s)} ${rentalBadge(s)} ${c.client ? '· ' + esc(c.client) : ''}</p>
+  ${req.query.bienvenida ? `<p role="status">🎉 ¡Listo! Tu número quedó activado${c.expiresAt ? ' hasta el <b>' + fmtDate(c.expiresAt) + '</b>' : ''}. Sigue estos dos pasos: <a href="/s/${s.id}?ver=conexion">1. Vincula tu WhatsApp</a> y <a href="/s/${s.id}/configurar">2. Configura tu bot</a>.</p>`
+    : !inStock(s) && !s.isConnected ? `<p role="status">🔌 Este número no está conectado a WhatsApp. <a href="/s/${s.id}?ver=conexion">Conectar →</a></p>` : ''}
+  ${inStock(s) ? `<p role="status">📦 En inventario: código <b>${esc(c.activation.code)}</b>. Se conecta cuando el cliente lo active.</p>` : ''}
+  ${!s.rentalOk ? `<p role="status">⏸️ Este número está ${c.active ? 'vencido' : 'pausado'}: no contesta, no envía avisos, no modera y no manda mensajes a contactos. Sigue conectado para que al renovar funcione al instante.</p>` : ''}
+  ${A || inStock(s) ? '' : payButton()}
+  ${menu.map(([t, keys]) => `<h2 class="mt">${t}</h2><nav class="tiles" aria-label="${t}">${keys.map(tile).join('')}</nav>`).join('')}`));
 });
 
-app.post('/s/:id/connect', (req, res) => { const s = get(req, res); if (!s) return; if (inStock(s)) return res.redirect('/s/' + s.id); s.stopped = false; s.retries = 0; s.connect(); setTimeout(() => res.redirect('/s/' + s.id + (req.body.modo === 'qr' ? '?modo=qr' : '')), 2500); });
+app.post('/s/:id/connect', (req, res) => { const s = get(req, res); if (!s) return; if (inStock(s)) return res.redirect('/s/' + s.id); s.stopped = false; s.retries = 0; s.connect(); setTimeout(() => res.redirect('/s/' + s.id + '?ver=conexion' + (req.body.modo === 'qr' ? '&modo=qr' : '')), 2500); });
 app.post('/s/:id/pairing', async (req, res) => {
   const s = get(req, res); if (!s) return;
-  if (inStock(s)) return res.redirect('/s/' + s.id);
+  if (inStock(s)) return res.redirect('/s/' + s.id + '?ver=conexion');
   const phone = digits(req.body.phone);
-  if (!/^\d{8,15}$/.test(phone)) { s.log('Número inválido para el código: usa de 8 a 15 dígitos con código de país.'); return res.redirect('/s/' + s.id); }
+  if (!/^\d{8,15}$/.test(phone)) { s.log('Número inválido para el código: usa de 8 a 15 dígitos con código de país.'); return res.redirect('/s/' + s.id + '?ver=conexion'); }
   try { await s.requestPairingCode(phone); s.log('Código de vinculación generado.'); }
   catch (e) { s.log('No se pudo generar el código: ' + e.message); }
-  res.redirect('/s/' + s.id);
+  res.redirect('/s/' + s.id + '?ver=conexion');
 });
-app.post('/s/:id/reset', async (req, res) => { const s = get(req, res); if (!s) return; await s.resetSession(); setTimeout(() => res.redirect('/s/' + s.id), 2000); });
+app.post('/s/:id/reset', async (req, res) => { const s = get(req, res); if (!s) return; await s.resetSession(); setTimeout(() => res.redirect('/s/' + s.id + '?ver=conexion'), 2000); });
 
-app.post('/s/:id/save', (req, res) => {
-  const s = get(req, res); if (!s) return;
-  const c = s.config, b = req.body;
-  c.groupJids = [].concat(b.groupJids || []).map(String).filter(id => id.endsWith('@g.us'));
-  c.intervalMinutes = Math.max(1, Number(b.intervalMinutes) || 60);
-  c.scheduledMessage = String(b.scheduledMessage || '');
-  c.blockedWords = String(b.blockedWords || '').split(',').map(x => x.trim()).filter(Boolean);
-  c.blockLinks = b.blockLinks === 'on';
-  c.maxMessagesPerWindow = Math.max(2, Number(b.maxMessagesPerWindow) || 6);
-  c.windowSeconds = Math.max(1, Number(b.windowSeconds) || 10);
-  c.warningsBeforeKick = Math.max(0, Number(b.warningsBeforeKick) || 0);
-  c.adminNumbers = String(b.adminNumbers || '').split(',').map(x => digits(x)).filter(Boolean);
-  c.enabled = b.enabled === 'on';
-  c.binCommandEnabled = b.binCommandEnabled === 'on';
-  if (b.kickMessage !== undefined) c.kickMessage = String(b.kickMessage || '');
-  if (req.isAdmin) {   // Telegram y archivo de conocimiento: solo el admin
+// Cada pantalla guarda SOLO sus campos: lo que no está en el formulario no se toca.
+const SAVERS = {
+  grupos(c, b) {
+    c.groupJids = [].concat(b.groupJids || []).map(String).filter(id => id.endsWith('@g.us'));
+    c.enabled = b.enabled === 'on';
+    c.autoReplyGroups = b.autoReplyGroups === 'on';
+    c.autoReplyGroupHint = String(b.autoReplyGroupHint || '');
+  },
+  avisos(c, b) {
+    c.intervalMinutes = Math.max(1, Number(b.intervalMinutes) || 60);
+    c.scheduledMessage = String(b.scheduledMessage || '').trim();
+  },
+  moderacion(c, b) {
+    c.blockedWords = String(b.blockedWords || '').split(',').map(x => x.trim()).filter(Boolean);
+    c.blockLinks = b.blockLinks === 'on';
+    c.maxMessagesPerWindow = Math.max(2, Number(b.maxMessagesPerWindow) || 6);
+    c.windowSeconds = Math.max(1, Number(b.windowSeconds) || 10);
+    c.warningsBeforeKick = Math.max(0, Number(b.warningsBeforeKick) || 0);
+    c.adminNumbers = String(b.adminNumbers || '').split(',').map(x => digits(x)).filter(Boolean);
+    c.kickMessage = String(b.kickMessage || '');
+    c.binCommandEnabled = b.binCommandEnabled === 'on';
+  },
+  respuestas(c, b) {
+    c.autoReplyEnabled = b.autoReplyEnabled === 'on';
+    c.autoReplyWelcome = String(b.autoReplyWelcome || '');
+    c.ownerWelcome = String(b.ownerWelcome || '');
+    c.autoReplyFallback = String(b.autoReplyFallback || '');
+    c.autoReplyMedia = String(b.autoReplyMedia || '');
+    c.autoReplyCooldownMin = Math.max(0, Number(b.autoReplyCooldownMin) || 0);
+    c.aiPrompt = String(b.aiPrompt || '').trim().slice(0, 2000);
+  },
+  respeto(c, b) {
+    c.respectEnabled = b.respectEnabled === 'on';
+    c.respectMessage = String(b.respectMessage || '');
+    c.rudeWords = String(b.rudeWords || '').split(',').map(x => x.trim()).filter(Boolean);
+  },
+  avanzado(c, b) {
     c.telegramBridgeEnabled = b.telegramBridgeEnabled === 'on';
     c.telegramGroupJid = String(b.telegramGroupJid || '').endsWith('@g.us') ? String(b.telegramGroupJid) : '';
     c.knowledgeFile = String(b.knowledgeFile || '').trim();
@@ -676,22 +745,15 @@ app.post('/s/:id/save', (req, res) => {
     c.tgDoneText = String(b.tgDoneText || '').trim();
     c.tgWaitWords = String(b.tgWaitWords || '').trim();
   }
-  if (b.respectMessage !== undefined) {   // formulario con los campos nuevos
-    c.respectEnabled = b.respectEnabled === 'on';
-    c.respectMessage = String(b.respectMessage || '');
-    c.rudeWords = String(b.rudeWords || '').split(',').map(x => x.trim()).filter(Boolean);
-    c.aiPrompt = String(b.aiPrompt || '').trim().slice(0, 2000);
-  }
-  c.autoReplyEnabled = b.autoReplyEnabled === 'on';
-  c.autoReplyGroups = b.autoReplyGroups === 'on';
-  c.autoReplyGroupHint = String(b.autoReplyGroupHint || '');
-  c.autoReplyWelcome = String(b.autoReplyWelcome || '');
-  c.ownerWelcome = String(b.ownerWelcome || '');
-  c.autoReplyFallback = String(b.autoReplyFallback || '');
-  c.autoReplyMedia = String(b.autoReplyMedia || '');
-  c.autoReplyCooldownMin = Math.max(0, Number(b.autoReplyCooldownMin) || 0);
-  s.save(); s.log('Configuración guardada.');
-  res.redirect('/s/' + s.id);
+};
+app.post('/s/:id/save', (req, res) => {
+  const s = get(req, res); if (!s) return;
+  const sec = String(req.body.seccion || '');
+  if (!Object.hasOwn(SAVERS, sec)) return res.redirect('/s/' + s.id);
+  if (sec === 'avanzado' && !req.isAdmin) return res.status(403).send('Solo el administrador puede hacer esto.');
+  SAVERS[sec](s.config, req.body);
+  s.save(); s.log('Configuración guardada (' + sec + ').');
+  res.redirect(`/s/${s.id}?ver=${sec}&ok=1`);
 });
 
 app.post('/s/:id/rental', adminOnly, (req, res) => {
@@ -704,20 +766,20 @@ app.post('/s/:id/rental', adminOnly, (req, res) => {
   c.expiresAt = fromInputDate(req.body.expiresAt);
   if (!s.expired) c.expiredNotified = false;
   s.save(); s.log(`Renta actualizada. Vence: ${fmtDate(c.expiresAt)}.`);
-  res.redirect('/s/' + s.id);
+  res.redirect('/s/' + s.id + '?ver=renta');
 });
 app.post('/s/:id/extend', adminOnly, (req, res) => {
   const s = get(req, res); if (!s) return;
   s.extend(Math.max(1, Math.min(366, Number(req.body.days) || 30)));
   s.config.expiredNotified = false; s.save();
-  res.redirect('/s/' + s.id);
+  res.redirect('/s/' + s.id + '?ver=renta');
 });
 app.post('/s/:id/toggle', adminOnly, (req, res) => {
   const s = get(req, res); if (!s) return;
   s.config.active = !s.config.active; s.save();
   s.log(s.config.active ? 'Número reactivado.' : 'Número pausado manualmente.');
   if (s.config.active) s.runBroadcast();
-  res.redirect('/s/' + s.id);
+  res.redirect('/s/' + s.id + '?ver=renta');
 });
 
 app.post('/s/:id/broadcast/start', (req, res) => {
@@ -745,18 +807,18 @@ app.post('/s/:id/broadcast/start', (req, res) => {
   }
   const r = s.startBroadcast(b.contacts, { link: String(b.broadcastLink || '').trim(), media });
   if (r?.error) s.log('No se inició el envío: ' + r.error);
-  res.redirect('/s/' + s.id);
+  res.redirect('/s/' + s.id + '?ver=contactos');
 });
 app.post('/s/:id/broadcast/:status', (req, res) => {
   const s = get(req, res); if (!s) return;
   if (['paused', 'running', 'cancelled'].includes(req.params.status)) s.setBroadcastStatus(req.params.status);
-  res.redirect('/s/' + s.id);
+  res.redirect('/s/' + s.id + '?ver=contactos');
 });
 app.post('/s/:id/profile', async (req, res) => {
   const s = get(req, res); if (!s) return;
   s.config.profileStatus = String(req.body.profileStatus || '').trim().slice(0, 139); s.save();
   await s.applyProfileStatus();
-  res.redirect('/s/' + s.id);
+  res.redirect('/s/' + s.id + '?ver=perfil');
 });
 app.post('/s/:id/delete', adminOnly, async (req, res) => {
   const s = get(req, res); if (!s) return;
@@ -770,12 +832,12 @@ app.post('/s/:id/delete', adminOnly, async (req, res) => {
   res.redirect('/');
 });
 
-app.post('/s/:id/mensajes/clear', (req, res) => { const s = get(req, res); if (!s) return; s.clearMsgLog(); s.log('Registro de mensajes vaciado.'); res.redirect('/s/' + s.id); });
+app.post('/s/:id/mensajes/clear', (req, res) => { const s = get(req, res); if (!s) return; s.clearMsgLog(); s.log('Registro de mensajes vaciado.'); res.redirect('/s/' + s.id + '?ver=historial'); });
 
 // ---- Puente de Telegram (cuenta de usuario): login y estado ----
 app.post('/tg/send-code', adminOnly, async (req, res) => {
   const r = await tgUser.sendCode(req.body.phone || '');
-  res.redirect('/?tg=' + encodeURIComponent(r.error ? ('Error: ' + r.error) : 'Código enviado. Escríbelo abajo.'));
+  res.redirect('/?ver=telegram&tg=' + encodeURIComponent(r.error ? ('Error: ' + r.error) : 'Código enviado. Escríbelo abajo.'));
 });
 app.post('/tg/sign-in', adminOnly, async (req, res) => {
   const r = await tgUser.signIn(req.body.code || '', req.body.password || '');
@@ -783,9 +845,22 @@ app.post('/tg/sign-in', adminOnly, async (req, res) => {
   if (r.error) msg = 'Error: ' + r.error;
   else if (r.needPassword) msg = 'Tienes verificación en 2 pasos: vuelve a poner el código y tu contraseña.';
   else if (r.ok) msg = '¡Sesión de Telegram iniciada! 🎉';
-  res.redirect('/?tg=' + encodeURIComponent(msg));
+  res.redirect('/?ver=telegram&tg=' + encodeURIComponent(msg));
 });
-app.post('/tg/logout', adminOnly, async (req, res) => { await tgUser.logout(); res.redirect('/?tg=' + encodeURIComponent('Sesión de Telegram cerrada.')); });
+app.post('/tg/logout', adminOnly, async (req, res) => { await tgUser.logout(); res.redirect('/?ver=telegram&tg=' + encodeURIComponent('Sesión de Telegram cerrada.')); });
+
+// ---- Pagos: enlace de la pasarela (solo admin) ----
+app.get('/pagos', adminOnly, (req, res) => res.send(page('Pagos · Multi Bot', `${topBar(req)}
+  <p><a href="/">← Todos los números</a></p><h1>Pagos</h1><p>Tus clientes ven un botón “Pagar” que abre tu pasarela.</p>
+  ${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
+  <section><form method="post" action="/pagos"><label for="pl">Enlace de tu pasarela (vacío = no mostrar el botón)</label>
+    <input id="pl" name="link" inputmode="url" autocapitalize="none" maxlength="1000" value="${esc(pagos.link())}" placeholder="https://..."><button>Guardar</button></form>
+    ${pagos.link() ? `<p style="margin-top:14px"><small>Así lo ven. Tócalo para probar que abra bien:</small></p>${payButton()}` : ''}
+    <p><small>El pago no renueva solo: cuando te llegue, entra al número → Renta → +30 días.</small></p></section>`)));
+app.post('/pagos', adminOnly, (req, res) => {
+  const r = pagos.setLink(req.body.link);
+  res.redirect('/pagos?msg=' + encodeURIComponent(r.error || (pagos.link() ? 'Guardado. Tus clientes ya ven el botón.' : 'Guardado. El botón quedó oculto.')));
+});
 
 // ---- Cuestionario "Configura tu bot" (cliente dueño del número o admin) ----
 app.get('/s/:id/configurar', (req, res) => {
@@ -799,7 +874,7 @@ app.get('/s/:id/configurar', (req, res) => {
   const samples = s.config.profile ? ['¿Qué venden?', '¿Cuánto cuesta?', '¿A qué hora abren?', '¿Dónde están?', '¿Cómo puedo pagar?', 'Quiero hablar con una persona']
     .map(q => { const r = s.testQuestion(q); return `👤 ${q}\n🤖 ${r ? r.reply : s.config.autoReplyFallback || s.config.autoReplyWelcome}`; }).join('\n\n') : '';
   res.send(page('Configura tu bot · ' + s.label, `${topBar(req)}
-  <p><a href="/s/${s.id}">← ${esc(s.label)}</a></p>
+  <p><a href="/s/${s.id}">← Menú de ${esc(s.label)}</a></p>
   <h1>Configura tu bot</h1><p>Contesta lo que aplique; lo demás déjalo vacío. Puedes volver y cambiarlo cuando quieras.</p>
   ${req.query.listo ? '<p role="status">✅ Guardado. Tu bot ya contesta con esta información.</p>' : ''}
   ${samples ? `<section><h2>Así contestaría</h2><div class="log">${esc(samples)}</div><p style="margin-top:12px"><a href="/s/${s.id}/conocimiento">Probar otra pregunta →</a></p></section>` : ''}
@@ -851,7 +926,7 @@ app.get('/ayuda', (req, res) => {
   ${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
   <section><form method="post" action="/ayuda">
     <label for="h-n">¿De qué número?</label><select id="h-n" name="numero">${mine.map(s => `<option value="${s.id}" ${req.query.numero === s.id ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}<option value="">De mi cuenta</option></select>
-    <label for="h-t">¿Qué necesitas?</label><select id="h-t" name="tipo">${Object.entries(solicitudes.TYPES).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join('')}</select>
+    <label for="h-t">¿Qué necesitas?</label><select id="h-t" name="tipo">${Object.entries(solicitudes.TYPES).map(([k, t]) => `<option value="${k}" ${req.query.tipo === k ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
     <label for="h-x">Explícalo con tus palabras</label><textarea id="h-x" name="texto" rows="5" maxlength="2000" required placeholder="Quiero que el bot también conteste sobre envíos a Playa del Carmen…"></textarea>
     <button>Enviar solicitud</button></form>
     <p style="margin-top:14px"><a href="${esc(waLink(supportPhone(), `Hola, soy ${showPhone(users.displayName(u))}. Necesito ayuda con mi bot.`))}" target="_blank" rel="noopener">O escríbenos por WhatsApp →</a></p>
@@ -925,20 +1000,28 @@ app.get('/s/:id/conocimiento', (req, res) => {
       </form>
       <form method="post" action="/s/${s.id}/conocimiento/${esc(r.id)}/delete" onsubmit="return confirm('¿Borrar esta respuesta?')" style="margin-top:8px"><button class="danger">Borrar</button></form>
     </details>`).join('') || '<p><small>Todavía no hay respuestas propias. Agrega la primera arriba.</small></p>';
+  const ver = req.query.ver === 'pendientes' ? 'pendientes' : req.query.ver === 'varias' ? 'varias' : '';
+  const tab = (v, t) => `<a href="/s/${s.id}/conocimiento${v ? '?ver=' + v : ''}" class="${ver === v ? 'on' : ''}">${t}</a>`;
   res.send(page('Conocimiento · ' + s.label, `${topBar(req)}
-  <p><a href="/s/${s.id}">← ${esc(s.label)}</a></p>
-  <h1>Conocimiento</h1><p>Lo que el bot de <b>${esc(s.label)}</b> sabe contestar.${s.config.autoReplyEnabled ? '' : ' <span class="badge warn">Las respuestas automáticas están apagadas en este número</span>'}</p>
+  <p><a href="/s/${s.id}">← Menú de ${esc(s.label)}</a></p>
+  <h1>${ver === 'pendientes' ? 'Preguntas sin contestar' : 'Enseñarle respuestas'}</h1>
+  <nav class="tabs">${tab('', `Respuestas (${rules.length})`)}${tab('pendientes', `Sin contestar (${pend.length})`)}${tab('varias', 'Pegar varias')}</nav>
+  <p>Lo que el bot de <b>${esc(s.label)}</b> sabe contestar.${s.config.autoReplyEnabled ? '' : ' <span class="badge warn">Las respuestas automáticas están apagadas en este número</span>'}</p>
   ${msg}
-  <section><h2>🧪 Probar</h2>
-    <form method="get" action="/s/${s.id}/conocimiento"><div class="row"><input name="probar" value="${esc(q)}" placeholder="Escribe una pregunta como si fueras cliente"><button>Probar</button></div></form>
-    ${test}
-  </section>
-
-  <section><h2>❓ Preguntas sin respuesta (${pend.length})</h2>
+  ${ver === 'pendientes' ? `<section><h2>❓ Preguntas sin respuesta (${pend.length})</h2>
     <p><small>Lo que te preguntaron y el bot no encontró en su conocimiento. Escribe la respuesta y la aprende al instante. Las más repetidas salen primero.</small></p>
     ${pend.length ? `<div class="cards">${pendHtml}</div>
       <form method="post" action="/s/${s.id}/pendientes/clear" onsubmit="return confirm('¿Ignorar todas las preguntas pendientes?')" style="margin-top:12px"><button class="ghost">Ignorar todas</button></form>`
       : '<p><small>🎉 Nada pendiente. Aquí aparecerán las preguntas que el bot no sepa contestar.</small></p>'}
+  </section>` : ver === 'varias' ? `<section><h2>📋 Pegar varias</h2>
+    <form method="post" action="/s/${s.id}/conocimiento/import">
+      <label>Una por línea: <b>palabras = respuesta</b></label>
+      <textarea name="lines" rows="5" placeholder="horario = Atendemos de 9am a 6pm.&#10;ubicación, dirección = Estamos en Av. Tulum 123, Cancún."></textarea>
+      <button>Agregar todas</button>
+    </form>
+  </section>` : `<section><h2>🧪 Probar</h2>
+    <form method="get" action="/s/${s.id}/conocimiento"><div class="row"><input name="probar" value="${esc(q)}" placeholder="Escribe una pregunta como si fueras cliente"><button>Probar</button></div></form>
+    ${test}
   </section>
 
   <section><h2>➕ Agregar respuesta</h2>
@@ -953,24 +1036,17 @@ app.get('/s/:id/conocimiento', (req, res) => {
   <section><h2>📚 Respuestas propias (${rules.length})</h2>
     <p><small>Toca una para editarla.</small></p>
     ${rulesHtml}
-  </section>
-
-  <section><h2>📋 Pegar varias</h2>
-    <form method="post" action="/s/${s.id}/conocimiento/import">
-      <label>Una por línea: <b>palabras = respuesta</b></label>
-      <textarea name="lines" rows="5" placeholder="horario = Atendemos de 9am a 6pm.&#10;ubicación, dirección = Estamos en Av. Tulum 123, Cancún."></textarea>
-      <button>Agregar todas</button>
-    </form>
-  </section>`));
+  </section>`}`));
 });
-const backToKb = (res, s, msg) => res.redirect(`/s/${s.id}/conocimiento?msg=` + encodeURIComponent(msg));
+const backToKb = (res, s, msg, ver = '') => res.redirect(`/s/${s.id}/conocimiento?${ver ? 'ver=' + ver + '&' : ''}msg=` + encodeURIComponent(msg));
 app.post('/s/:id/conocimiento/add', (req, res) => {
   const s = get(req, res); if (!s) return;
   const r = s.addRule(req.body.match, req.body.reply);
-  if (r.error) return backToKb(res, s, 'Error: ' + r.error);
+  const back = req.body.pendingId ? 'pendientes' : '';
+  if (r.error) return backToKb(res, s, 'Error: ' + r.error, back);
   if (req.body.pendingId) s.dismissPending(String(req.body.pendingId));
   s.log(`Conocimiento: respuesta agregada (“${r.rule.match}”).`);
-  backToKb(res, s, `Listo, ya sabe contestar “${r.rule.match}”.${r.learned ? ` También resolvió ${r.learned} pregunta(s) pendiente(s).` : ''}`);
+  backToKb(res, s, `Listo, ya sabe contestar “${r.rule.match}”.${r.learned ? ` También resolvió ${r.learned} pregunta(s) pendiente(s).` : ''}`, back);
 });
 app.post('/s/:id/conocimiento/import', (req, res) => {
   const s = get(req, res); if (!s) return;
@@ -988,8 +1064,8 @@ app.post('/s/:id/conocimiento/:rid/delete', (req, res) => {
   s.deleteRule(req.params.rid);
   backToKb(res, s, 'Respuesta borrada.');
 });
-app.post('/s/:id/pendientes/:pid/ignore', (req, res) => { const s = get(req, res); if (!s) return; s.dismissPending(req.params.pid); backToKb(res, s, 'Pregunta ignorada.'); });
-app.post('/s/:id/pendientes/clear', (req, res) => { const s = get(req, res); if (!s) return; s.clearPending(); backToKb(res, s, 'Se ignoraron todas las preguntas pendientes.'); });
+app.post('/s/:id/pendientes/:pid/ignore', (req, res) => { const s = get(req, res); if (!s) return; s.dismissPending(req.params.pid); backToKb(res, s, 'Pregunta ignorada.', 'pendientes'); });
+app.post('/s/:id/pendientes/clear', (req, res) => { const s = get(req, res); if (!s) return; s.clearPending(); backToKb(res, s, 'Se ignoraron todas las preguntas pendientes.', 'pendientes'); });
 
 // ---- Inventario de eSIMs con código de acceso (solo admin) ----
 const fmtPhone = p => { const d = users.phoneKey(p); return d.length === 10 ? `${d.slice(0, 3)} ${d.slice(3, 6)} ${d.slice(6)}` : d; };
