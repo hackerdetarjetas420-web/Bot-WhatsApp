@@ -13,6 +13,7 @@ const { loadKnowledge, loadKnowledgeFiles } = require('./knowledge');
 const { askAI } = require('./ia'); // respaldo con IA (OpenAI)
 const tgUser = require('./telegram-user');
 const perfil = require('./perfil');
+const agenda = require('./agenda');
 // Caché de conocimiento. La clave '*' es la general (conocimiento*.txt de la raíz).
 // Un número con "knowledgeFile" carga SOLO sus archivos, aislado del resto.
 const KB_CACHE = new Map();
@@ -157,6 +158,9 @@ const DEFAULTS = {
   autoReplyRules: [],
   autoReplyFallback: '',
   knowledgeFile: '', useGeneralKnowledge: 'auto', aiPrompt: '', profile: null,
+  notifyNumber: '', handoffEnabled: true, handoffOnReply: true, handoffHours: 3,
+  handoffMessage: '🙌 Claro, te paso con una persona. En un momento te contestan por aquí.',
+  bookingEnabled: false, bookingMode: 'ambos', schedules: [], weeklyEnabled: true,
   tgBridgeEnabled: false,
   tgBot: '',
   tgCommand: '{texto}',
@@ -174,6 +178,7 @@ function readJson(file, fallback) {
   catch (e) { console.error('[Multi Bot] Archivo dañado, se usan valores por defecto: ' + file); return fallback; }
 }
 const MAX_RULES = 500, MAX_PENDING = 100;
+const SCHEDULE_GAP_MS = 3000;
 const GATHER_MS = 2500;   // espera para juntar mensajes seguidos del mismo cliente
 // audio:/video: solo mandan archivos multimedia del repo, nunca otro archivo (código, usuarios, claves).
 const AUDIO_TYPES = { '.ogg': 'audio/ogg; codecs=opus', '.opus': 'audio/ogg; codecs=opus', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4' };
@@ -188,6 +193,12 @@ function findMedia(name, folder, types) {
   }
   return null;
 }
+// Hora de Cancún (UTC-5 todo el año): { day: 'AAAA-MM-DD', time: 'HH:MM', dow: 0-6, min: minutos del día }
+const localNow = (ms = Date.now()) => { const d = new Date(ms - 5 * 3600000), iso = d.toISOString(); return { day: iso.slice(0, 10), time: iso.slice(11, 16), dow: d.getUTCDay(), min: d.getUTCHours() * 60 + d.getUTCMinutes() }; };
+const toMin = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+const HUMAN_RE = /\b(hablar|hablo|comunicar\w*|contactar\w*|pasame|pasas|pasar|atienda|atender|quiero|necesito)\b.*\b(persona|humano|alguien|asesor\w*|agente|encargad\w|duen\w|gerente|ejecutiv\w)\b|^(asesor\w?|humano|agente|persona|persona real)$/;
+const IMG = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+const MAX_PRODUCTS = 60;
 const newId = () => require('crypto').randomBytes(5).toString('hex');
 const GREETING_RE = /^(hola|ola|holi|buenas|buen dia|buenos dias|buenas tardes|buenas noches|hey|que onda|gracias|muchas gracias|ok|okey|va|si|no|adios|bye|saludos)\b[\s!.?¡¿]*$/;
 function cleanRule(match, reply) {
@@ -225,6 +236,11 @@ class Session {
     this.greeted = new Map(); this.lastAuto = new Map(); this.rudeWarned = new Map(); this.topics = new Map();
     this.inbox = new Map(); this.chats = new Map();
     this.lastSent = Date.now(); this.sendingAvisos = false; this.bcRunning = false;
+    const list = name => { const v = readJson(path.join(dir, name), []); return Array.isArray(v) ? v : []; };
+    this.pausedChats = new Map(list('pausas.json').filter(x => x && x.until > Date.now()).map(x => [x.key, x]));
+    this.bookings = list('citas.json'); this.catalog = list('catalogo.json');
+    this.stats = readJson(path.join(dir, 'estadisticas.json'), {}) || {};
+    this.flows = new Map(); this.sentIds = new Set();
     this.pendFile = path.join(dir, 'pendientes.json');
     this.pending = (() => { const v = readJson(this.pendFile, []); return Array.isArray(v) ? v : []; })();
     this.bajaFile = path.join(dir, 'bajas.json');
@@ -233,6 +249,7 @@ class Session {
     let fixed = false;
     this.config.autoReplyRules = (Array.isArray(this.config.autoReplyRules) ? this.config.autoReplyRules : []).filter(r => r && r.match && r.reply);
     for (const r of this.config.autoReplyRules) if (!r.id) { r.id = newId(); fixed = true; }
+    this.config.schedules = Array.isArray(this.config.schedules) ? [...this.config.schedules] : [];   // copia propia, no la de DEFAULTS
     if (fixed) this.save();
   }
 
@@ -306,6 +323,7 @@ class Session {
     const key = words.join(' ');
     if (!key || key.length < 4) return;                             // "ok", "si", emojis: no es una pregunta
     if (GREETING_RE.test(norm(q))) return;                          // saludos y gracias: no hace falta enseñar
+    this.bump('unknown');
     const now = Date.now();
     // Junta preguntas parecidas ("envío a Mérida" ≈ "hacen envíos a Mérida") y se queda con las palabras en común.
     const shared = p => p.key.split(' ').filter(w => words.some(x => wordMatch(x, w)));
@@ -339,6 +357,197 @@ class Session {
     return n;
   }
 
+  // ---- pasar a una persona ----
+  saveList(name, value) { if (this.deleted) return; try { fs.writeFileSync(path.join(this.dir, name), JSON.stringify(value)); } catch (e) { console.error(`[${this.id}] No se pudo guardar ${name}: ${e.message}`); } }
+  // Todas las formas en que WhatsApp puede identificar este chat (teléfono e ID interno).
+  chatKeys(m) { return [...new Set([m.key.remoteJid, m.key.senderPn, m.key.senderLid, m.key.remoteJidAlt, m.key.recipientPn, m.key.recipientLid].map(contactKey).filter(Boolean))]; }
+  isPaused(m) { return this.chatKeys(m).some(k => (this.pausedChats.get(k)?.until || 0) > Date.now()); }
+  pauseChat(m, why) {
+    const hours = Math.min(72, Math.max(0.25, Number(this.config.handoffHours) || 3)), now = Date.now();
+    for (const [k, v] of this.pausedChats) if (v.until <= now) this.pausedChats.delete(k);
+    const keys = this.chatKeys(m), who = this.phoneOf(m);
+    const before = keys.map(k => this.pausedChats.get(k)).find(Boolean);
+    const group = before?.group || newId();
+    for (const key of keys) this.pausedChats.set(key, { key, group, until: now + hours * 3600000, why: before?.why || why, who: before?.who || who, jid: m.key.remoteJid });
+    this.flows.delete(m.key.remoteJid);
+    this.saveList('pausas.json', [...this.pausedChats.values()]);
+    if (!before) { this.bump('human'); this.log('Chat ' + who + ' en manos de una persona (' + why + ').'); }
+  }
+  resumeChat(test) { let n = 0; for (const [k, v] of this.pausedChats) if (test(v)) { this.pausedChats.delete(k); n++; } if (n) { this.saveList('pausas.json', [...this.pausedChats.values()]); this.log('El bot volvió a contestar en un chat.'); } return n; }
+  pausedList() { const seen = new Map(); for (const v of this.pausedChats.values()) if (v.until > Date.now() && !seen.has(v.group)) seen.set(v.group, v); return [...seen.values()].sort((a, b) => b.until - a.until); }
+  phoneOf(m) { const pn = [m.key.senderPn, m.key.remoteJidAlt, m.key.recipientPn, m.key.remoteJid].find(j => /@s\.whatsapp\.net$/.test(String(j || ''))); return pn ? digits(pn.split('@')[0].split(':')[0]) : ''; }
+  // El dueño contestó desde su celular: el bot se calla en ese chat. Con ".bot" lo regresa.
+  async handleOwnReply(m) {
+    const jid = m.key.remoteJid;
+    if (!this.config.handoffOnReply || !this.config.autoReplyEnabled || !m.key.fromMe || !/@(s\.whatsapp\.net|lid)$/.test(jid || '')) return;
+    const text = this.getText(m).trim();
+    if (!text && !this.mediaKind(m)) return;                                   // reacciones, borrados, etc.
+    if (Date.now() - Number(m.messageTimestamp || 0) * 1000 > 10 * 60000) return; // mensajes viejos que llegan al reconectar
+    await sleep(1500);
+    if (this.sentIds.has(m.key.id)) return;                                    // lo mandó el propio bot
+    const me = [this.config.phone, this.sock?.user?.id, this.sock?.user?.lid].map(contactKey);
+    if (this.chatKeys(m).some(k => me.includes(k))) return;                     // su chat consigo mismo
+    if (/^\.bot$/i.test(text)) { const keys = this.chatKeys(m); this.resumeChat(v => keys.includes(v.key)); return; }
+    this.pauseChat(m, 'contestó el dueño');
+  }
+  // Aviso al dueño de ESTE número (citas, pedidos, clientes que piden una persona).
+  get ownerPhone() { const n = digits(this.config.notifyNumber); const p = n.length === 10 ? '52' + n : n; return p && p.slice(-10) !== digits(this.config.phone).slice(-10) ? p : ''; }
+  async notifyOwner(text) {
+    if (!this.ownerPhone || !this.isConnected) return false;
+    try {
+      const [r] = await this.sock.onWhatsApp(this.ownerPhone);
+      if (!r?.exists) { this.log('El número para avisos no tiene WhatsApp.'); return false; }
+      await this.sock.sendMessage(r.jid, { text });
+      return true;
+    } catch (e) { this.log('No se pudo avisar al dueño: ' + e.message); return false; }
+  }
+
+  // ---- estadísticas por día ----
+  bump(k) {
+    const d = localNow().day;
+    (this.stats[d] = this.stats[d] || {})[k] = (this.stats[d][k] || 0) + 1;
+    const days = Object.keys(this.stats).sort();
+    while (days.length > 60) delete this.stats[days.shift()];
+    this.saveList('estadisticas.json', this.stats);
+  }
+  // Suma de los últimos n días, sin contar hoy si skipToday.
+  totals(n, skipToday = false) {
+    const t = { answered: 0, ai: 0, unknown: 0, human: 0, bookings: 0 };
+    for (let i = skipToday ? 1 : 0; i < n + (skipToday ? 1 : 0); i++) { const d = this.stats[localNow(Date.now() - i * DAY).day]; for (const k in t) t[k] += d?.[k] || 0; }
+    return t;
+  }
+  weeklyText() {
+    const t = this.totals(7, true);
+    if (!t.answered && !t.unknown && !t.bookings && !t.human) return '';
+    const top = this.pendingSorted().slice(0, 3).map(p => `• ${p.q}${p.count > 1 ? ` (${p.count} veces)` : ''}`).join('\n');
+    return `📊 *Tu bot esta semana* (${this.label})\n\n💬 Mensajes contestados: ${t.answered}\n📅 Citas y pedidos: ${t.bookings}\n🙋 Pasados a una persona: ${t.human}${top ? `\n\nLe falta aprender:\n${top}\n\nEnséñaselo en el panel → Preguntas sin contestar.` : ''}`;
+  }
+
+  // ---- citas y pedidos ----
+  // Devuelve { text, after? } si el mensaje pertenece a una cita/pedido o pide una persona; si no, null.
+  handleFlow(m, text, flKey) {
+    const c = this.config, jid = m.key.remoteJid, phone = this.phoneOf(m), who = phone ? '+' + phone : 'un cliente';
+    const toHuman = why => ({
+      text: c.handoffMessage || DEFAULTS.handoffMessage,
+      after: () => { this.pauseChat(m, why); return this.notifyOwner(`🙋 ${who} ${why}.\nDijo: “${text.slice(0, 300)}”\n\nContéstale desde tu WhatsApp. El bot no responde en ese chat por ${c.handoffHours || 3} h.`); }
+    });
+    if (c.handoffEnabled && HUMAN_RE.test(norm(text).replace(/[^a-z0-9 ]+/g, ' ').trim())) return toHuman('quiere hablar con una persona');
+    let f = this.flows.get(flKey);
+    if (f && Date.now() - f.at > 30 * 60000) { this.flows.delete(flKey); f = null; }
+    if (!c.bookingEnabled) return null;
+    if (!f) {
+      if (c.handoffEnabled && agenda.wantsChange(text)) return toHuman('quiere cambiar o cancelar su cita o pedido');
+      const type = agenda.intent(text, c.bookingMode);
+      if (!type) return null;
+      if (this.flows.size > 1000) for (const [k, v] of this.flows) if (Date.now() - v.at > 30 * 60000) this.flows.delete(k);
+      f = agenda.start(type); this.flows.set(flKey, f);
+      return { text: agenda.opening(f) };
+    }
+    // Una duda a medio pedido: se contesta y se retoma la pregunta.
+    if (/[?¿]/.test(text)) { const r = findRule(this.allRules(), text, []); if (r && !/^(audio|video):/i.test(r.reply)) { f.at = Date.now(); return { text: r.reply.split('||')[0].trim() + '\n\n' + agenda.question(f) }; } }
+    const r = agenda.advance(f, text);
+    if (r.cancelled || r.done) this.flows.delete(flKey);
+    if (!r.done) return { text: r.reply };
+    const b = { id: newId(), type: f.type, ...f.data, jid, phone, at: Date.now(), status: 'nuevo' };
+    return { text: r.reply, after: () => {
+      this.bookings.unshift(b); this.bookings = this.bookings.slice(0, 500);
+      this.saveList('citas.json', this.bookings); this.bump('bookings');
+      this.log((b.type === 'cita' ? 'Cita' : 'Pedido') + ' de ' + (phone || jid.split('@')[0]) + '.');
+      return this.notifyOwner(`${b.type === 'cita' ? '📅 Nueva cita' : '🛒 Nuevo pedido'}\n${agenda.summary(b.type, b)}\nCliente: ${who}\n\nConfírmalo en el panel → Citas y pedidos.`);
+    } };
+  }
+  async setBooking(id, status) {
+    const b = this.bookings.find(x => x.id === id);
+    if (!b || !['confirmado', 'cancelado'].includes(status)) return 'Ya no existe.';
+    if (b.status === status) return 'Ya estaba ' + status + '.';
+    if (!this.isConnected) return 'El número está desconectado: no se pudo avisar al cliente y no se cambió nada.';
+    const what = b.type === 'cita' ? `tu cita (${b.when})` : 'tu pedido';
+    try { await this.sock.sendMessage(b.jid, { text: status === 'confirmado' ? `✅ ¡Confirmado! Ya quedó ${what}.` : `Lo sentimos, no podemos atender ${what}. Escríbenos y buscamos otra opción.` }); }
+    catch (e) { return 'No se pudo avisar al cliente: ' + e.message; }
+    b.status = status; this.saveList('citas.json', this.bookings);
+    return 'Listo, ya le avisamos al cliente.';
+  }
+
+  // ---- catálogo con fotos ----
+  addProduct({ name, price, desc, photo }) {
+    const n = String(name || '').replace(/[,|\s]+/g, ' ').trim().slice(0, 60);
+    if (n.length < 3) return { error: 'Escribe el nombre del producto (mínimo 3 letras).' };
+    if (this.catalog.length >= MAX_PRODUCTS) return { error: `Máximo ${MAX_PRODUCTS} productos.` };
+    const p = { id: newId(), name: n, price: String(price || '').trim().slice(0, 40), desc: String(desc || '').trim().slice(0, 500), file: '' };
+    const mt = /^data:(image\/(?:jpeg|png|webp));base64,/.exec(String(photo || ''));
+    if (photo && !mt) return { error: 'La foto debe ser JPG, PNG o WEBP.' };
+    if (mt) {
+      const buf = Buffer.from(photo.slice(mt[0].length), 'base64'), hex = buf.subarray(0, 12).toString('hex');
+      if (!(hex.startsWith('ffd8ff') || hex.startsWith('89504e47') || (hex.startsWith('52494646') && hex.endsWith('57454250')))) return { error: 'Ese archivo no es una foto.' };
+      if (buf.length > 5 * 1024 * 1024) return { error: 'La foto pesa más de 5 MB.' };
+      p.file = p.id + '.' + IMG[mt[1]];
+      fs.mkdirSync(path.join(this.dir, 'catalogo'), { recursive: true });
+      fs.writeFileSync(path.join(this.dir, 'catalogo', p.file), buf);
+    }
+    this.catalog.push(p); this.saveList('catalogo.json', this.catalog);
+    return { ok: true, product: p };
+  }
+  photoPath(p) { return p?.file ? path.join(this.dir, 'catalogo', path.basename(p.file)) : ''; }
+  removeProduct(id) {
+    const p = this.catalog.find(x => x.id === id); if (!p) return;
+    if (p.file) fs.rmSync(this.photoPath(p), { force: true });
+    this.catalog = this.catalog.filter(x => x.id !== id); this.saveList('catalogo.json', this.catalog);
+  }
+  catalogRules() {
+    if (!this.catalog.length) return [];
+    const line = p => p.name + (p.price ? ': ' + p.price : '');
+    return [...this.catalog.map(p => ({ match: `precio ${p.name}, foto ${p.name}, ${p.name}`, reply: line(p) + (p.desc ? '\n' + p.desc : ''), photo: this.photoPath(p) })),
+      { match: 'catalogo, menu, productos, que venden, que ofrecen, fotos, lista de precios', reply: 'Esto es lo que tenemos:\n' + this.catalog.map(p => '• ' + line(p)).join('\n') + (this.catalog.some(p => p.file) ? '\n\nEscribe el nombre de uno y te mando la foto 📸' : '') }];
+  }
+
+  // ---- mensajes programados (día y hora de Cancún) ----
+  addSchedule({ text, time, kind, date, days }) {
+    const t = String(text || '').replace(/\r\n/g, '\n').trim().slice(0, 4000);
+    if (!t) return 'Escribe el mensaje.';
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time || '')) return 'Elige la hora.';
+    const now = localNow(), x = { id: newId(), text: t, time, date: '', days: [], last: '' };
+    if (kind === 'fecha') {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || Number.isNaN(Date.parse(date))) return 'Elige la fecha.';
+      if (date + time <= now.day + now.time) return 'Esa fecha y hora ya pasaron.';
+      x.date = date;
+    } else {
+      x.days = [...new Set([].concat(days || []).map(Number))].filter(d => d >= 0 && d <= 6);
+      if (!x.days.length) return 'Elige al menos un día.';
+      if (x.days.includes(now.dow) && time <= now.time) x.last = now.day;       // la hora de hoy ya pasó: empieza la próxima vez
+    }
+    if (this.config.schedules.length >= 30) return 'Máximo 30 mensajes programados.';
+    this.config.schedules.push(x); this.save();
+    return '';
+  }
+  removeSchedule(id) { this.config.schedules = this.config.schedules.filter(x => x.id !== id); this.save(); }
+  async tickSchedules() {
+    const c = this.config;
+    if (!c.schedules?.length || this.sendingSchedules) return;
+    const now = localNow();
+    const ready = this.isConnected && this.rentalOk && c.enabled && c.groupJids.length;
+    const due = [];
+    for (const x of c.schedules) {
+      if (x.last === now.day || !(x.date ? x.date <= now.day : x.days.includes(now.dow))) continue;
+      const late = x.date && x.date < now.day ? Infinity : now.min - toMin(x.time);
+      if (late < 0) continue;
+      if (late <= 30 && ready) { x.last = now.day; due.push(x); }                // margen de 30 min por si se reinició el servidor
+      else if (late > 30) { x.last = now.day; x.missed = now.day; this.save(); this.log('⚠️ No se envió el mensaje programado de las ' + x.time + ' (número desconectado, avisos apagados o sin grupos).'); }
+    }
+    if (!due.length) { if (c.schedules.some(x => x.date && x.date < now.day)) { c.schedules = c.schedules.filter(x => !(x.date && x.date < now.day && Date.parse(now.day) - Date.parse(x.date) > 7 * DAY)); } return; }
+    this.save();                                                                // se marca antes de enviar para nunca repetirlo
+    this.sendingSchedules = true;
+    try {
+      for (const x of due) for (const jid of [...c.groupJids]) {
+        if (!this.isConnected) { x.missed = now.day; break; }
+        try { await this.sock.sendMessage(jid, { text: x.text }); this.log('Mensaje programado enviado a ' + (this.groupList.find(g => g.id === jid)?.subject || jid) + '.'); }
+        catch (e) { this.log('No se pudo enviar un mensaje programado: ' + e.message); }
+        await sleep(SCHEDULE_GAP_MS + Math.random() * SCHEDULE_GAP_MS);
+      }
+      for (const x of due) if (x.date && !x.missed) x.sent = true;
+      c.schedules = c.schedules.filter(x => !x.sent); this.save();
+    } finally { this.sendingSchedules = false; }
+  }
+
   // ---- utilidades ----
   save() { if (this.deleted) return; try { fs.writeFileSync(this.cfgFile, JSON.stringify(this.config, null, 2)); } catch (e) { console.error(`[${this.id}] No se pudo guardar config: ${e.message}`); } }
   saveBroadcast() { if (this.deleted) return; try { fs.writeFileSync(this.bcFile, JSON.stringify(this.broadcast)); } catch (e) { console.error(`[${this.id}] No se pudo guardar envío: ${e.message}`); } }
@@ -350,6 +559,7 @@ class Session {
   // Registro de mensajes: guarda qué preguntó el cliente y qué contestó el bot (para revisarlo en el panel).
   recordMsg(who, q, a) {
     if (this.deleted) return;
+    this.bump('answered');
     this.msgLog.unshift({ at: Date.now(), who: String(who || ''), q: String(q || '').slice(0, 500), a: String(a || '').slice(0, 1000) });
     if (this.msgLog.length > 200) this.msgLog = this.msgLog.slice(0, 200);
     try { fs.writeFileSync(this.msgFile, JSON.stringify(this.msgLog)); } catch (e) { console.error(`[${this.id}] No se pudo guardar el registro de mensajes: ${e.message}`); }
@@ -410,6 +620,9 @@ class Session {
       this.registered = Boolean(state.creds.registered);
       socket = makeWASocket({ version: await waVersion(), auth: state, logger: pino({ level: 'silent' }), printQRInTerminal: false, browser: Browsers.ubuntu('Chrome'), markOnlineOnConnect: false });
       this.sock = socket;
+      // Se recuerda qué mensajes manda el bot para distinguirlos de los que escribe el dueño en su celular.
+      const send = socket.sendMessage.bind(socket);
+      socket.sendMessage = async (...a) => { const r = await send(...a); if (r?.key?.id) { this.sentIds.add(r.key.id); if (this.sentIds.size > 1000) this.sentIds.delete(this.sentIds.values().next().value); } return r; };
       socket.ev.on('creds.update', async () => {
         if (this.sock !== socket) return;
         await saveCreds();
@@ -423,6 +636,7 @@ class Session {
           this.registered = true;
           const me = digits(String(socket.user?.id || '').split(':')[0].split('@')[0]);
           if (me && this.config.phone !== me) { this.config.phone = me; this.save(); }
+          if (!this.config.linkedAt) { this.config.linkedAt = Date.now(); this.save(); }
           this.log('WhatsApp conectado.');
           this.refreshGroups();
           this.applyProfileStatus();
@@ -454,6 +668,7 @@ class Session {
       socket.ev.on('messages.upsert', async ({ messages, type }) => {
         if (this.sock !== socket || type !== 'notify') return;
         for (const m of messages) {
+          if (m.key.fromMe) this.handleOwnReply(m).catch(e => this.log('Error al pausar el chat: ' + e.message));
           await this.handleBan(m).catch(e => this.log('Error en .ban: ' + e.message));
           await this.handleBin(m).catch(e => this.log('Error en .bin: ' + e.message));
           if (await this.handleOptOut(m).catch(e => { this.log('Error al registrar la baja: ' + e.message); return true; })) continue;
@@ -504,7 +719,7 @@ class Session {
     for (let i = 0; i < 20 && this.connecting; i++) await sleep(300);
     fs.rmSync(this.authDir, { recursive: true, force: true });
     Object.assign(this, { connection: 'Desconectado', qr: '', pairingCode: '', registered: false, needsRelink: false, lastError: '', groupList: [], retries: 0, stopped: false });
-    this.config.phone = ''; this.save();
+    Object.assign(this.config, { phone: '', linkedAt: 0, downSince: 0, downNotified: 0 }); this.save();
     if (this.broadcast.status === 'running') { this.broadcast.status = 'paused'; this.saveBroadcast(); this.log('El envío a contactos quedó en pausa. Reanúdalo cuando el número esté listo.'); }
     this.log('Sesión borrada. Escanea el QR nuevo o usa el código de vinculación.');
     await sleep(800);
@@ -688,6 +903,8 @@ class Session {
     const isPrivate = /@(s\.whatsapp\.net|lid)$/.test(jid);
     if (isGroup) { if (!c.autoReplyGroups || !this.isManagedGroup(jid) || !this.mentionsMe(m)) return; } // en grupos: activado, grupo marcado y que lo mencionen
     else if (!isPrivate) return;                             // ni estados ni canales
+    if (isPrivate && this.isPaused(m)) return;               // lo está atendiendo una persona
+    if (isPrivate && Session.isBot(this.chatKeys(m))) return; // otro número de este panel: evita que dos bots platiquen sin fin
     const text = this.getText(m).trim();
     if (/^\s*[.!/](bin|ban)\b/i.test(text)) return;          // .bin y .ban los atienden sus propias funciones
     const kind = this.mediaKind(m);
@@ -711,7 +928,9 @@ class Session {
     try {
       while (box.items.length) {
         await sleep(GATHER_MS);
-        for (const u of this.groupMessages(box.items.splice(0))) {
+        const items = box.items.splice(0), texts = items.filter(x => x.text);
+        const inFlow = this.flows.has(flKey) && texts.length;   // a media cita/pedido todo es una sola respuesta
+        for (const u of inFlow ? [{ ...texts[texts.length - 1], text: texts.map(x => x.text).join('\n') }] : this.groupMessages(items)) {
           try { await this.answer(u.m, u.text, u.kind, flKey); }
           catch (e) { this.log('Error en respuesta automática: ' + e.message); }
         }
@@ -734,7 +953,7 @@ class Session {
     const matched = [...byRule.keys()].filter(Boolean).length;
     return matched < 2 ? [join(texts)] : [...byRule.values()].map(join);
   }
-  allRules() { return [...(this.config.autoReplyRules || []), ...this.knowledge()]; }
+  allRules() { return [...this.catalogRules(), ...(this.config.autoReplyRules || []), ...this.knowledge()]; }
 
   // Decide y manda la respuesta a un mensaje (o a varios ya juntados).
   async answer(m, text, kind, flKey) {
@@ -742,6 +961,7 @@ class Session {
     const jid = m.key.remoteJid;
     if (!this.rentalOk || !c.autoReplyEnabled) return;
     const isGroup = jid.endsWith('@g.us'), isPrivate = !isGroup;
+    if (isPrivate && this.isPaused(m)) return;
     const now = Date.now();
     // 0) regla de respeto: si el mensaje trae groserías, pide un trato cordial (con descanso para no repetir)
     if (c.respectEnabled !== false && text) {
@@ -777,7 +997,18 @@ class Session {
       }
       // si no es saludo, sigue el flujo normal para que el dueño pueda probar preguntas
     }
-    let reply = null, fromTg = false, fromAi = false;
+    const flow = isPrivate && text ? this.handleFlow(m, text, flKey) : null;
+    if (flow) {
+      if (!this.isConnected) return;
+      this.lastAuto.set(flKey, now); this.greeted.set(jid, now);
+      await this.showTyping(jid, flow.text);
+      await this.sock.sendMessage(jid, { text: flow.text });
+      this.recordMsg(this.phoneOf(m) || jid.split('@')[0], text, flow.text);
+      this.rememberChat(flKey, text, flow.text);
+      if (flow.after) await flow.after();
+      return;
+    }
+    let reply = null, fromTg = false, fromAi = false, photo = '';
     // Puente de Telegram: manda el mensaje a un bot de Telegram y usa su respuesta (si está activado).
     if (c.tgBridgeEnabled && c.tgBot && text && isPrivate) {
       this.tgBusy = this.tgBusy || new Set();
@@ -827,7 +1058,7 @@ class Session {
       const ctx = tp && Date.now() - tp.at < 10 * 60000 ? tp.words : [];
       const rule = findRule(this.allRules(), text, ctx);
       if (rule) {
-        reply = rule.reply;
+        reply = rule.reply; photo = rule.photo || '';
         const tw = topicWordsOf(rule);
         if (tw.length) this.topics.set(flKey, { words: tw, at: Date.now() });
         if (this.topics.size > 2000) { const cut = Date.now() - 10 * 60000; for (const [k, v] of this.topics) if (v.at < cut) this.topics.delete(k); }
@@ -839,7 +1070,7 @@ class Session {
     if (!reply && isPrivate && kind && !text) reply = c.autoReplyMedia || null;  // 2) foto/audio: solo en privado
     if (!reply && isPrivate && text && !GREETING_RE.test(norm(text))) {  // 3) IA: pregunta que no está en el conocimiento (aunque sea la primera)
       const ai = await askAI(text, { context: this.aiContext(), history: this.chatHistory(flKey) });
-      if (ai) { reply = ai; fromAi = true; this.greeted.set(jid, now); this.log('🤖 Respuesta de IA para ' + jid.split('@')[0] + '.'); }
+      if (ai) { reply = ai; fromAi = true; this.bump('ai'); this.greeted.set(jid, now); this.log('🤖 Respuesta de IA para ' + jid.split('@')[0] + '.'); }
     }
     if (!reply && isPrivate) {                               // 4) bienvenida: solo en privado (con descanso)
       const cd = Math.max(0, Number(c.autoReplyCooldownMin) || 0) * 60000;
@@ -852,6 +1083,7 @@ class Session {
     }
     if (fromTg && reply && !this.isConnected) { this.log('⚠️ Respuesta de Telegram descartada: WhatsApp está desconectado.'); return; }
     if (!reply || !this.isConnected) return;
+    if (isPrivate && this.isPaused(m)) return;               // el dueño contestó mientras se preparaba la respuesta
     const literal = fromTg || fromAi;                        // texto de fuera: se manda tal cual, sin comandos audio:/video:
     // variantes: si la respuesta trae "||", elige una al azar para sonar más natural
     if (!literal && reply.includes('||')) {
@@ -888,7 +1120,8 @@ class Session {
       return;
     }
     await this.showTyping(jid, reply);                        // muestra "escribiendo..." antes del texto
-    await this.sock.sendMessage(jid, { text: String(reply) });
+    if (photo && fs.existsSync(photo)) await this.sock.sendMessage(jid, { image: fs.readFileSync(photo), caption: String(reply) });
+    else await this.sock.sendMessage(jid, { text: String(reply) });
     this.log('Respuesta automática enviada a ' + who + '.');
     this.recordMsg(who, text || ('[' + tipo + ']'), reply);
     if (isPrivate && text && !fromTg) this.rememberChat(flKey, text, reply);
@@ -1029,4 +1262,7 @@ class Session {
   }
 }
 
-module.exports = { Session, DAY };
+// index.js lo reemplaza: dice si alguna de esas claves es otro número conectado al panel.
+Session.isBot = () => false;
+
+module.exports = { Session, DAY, localNow, contactKey };
