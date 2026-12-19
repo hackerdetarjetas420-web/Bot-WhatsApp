@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { Session, DAY, localNow, contactKey } = require('./session');
 const agenda = require('./agenda');
 const ia = require('./ia');
+const cerebro = require('./cerebro');
 const { CSS, icon, chevron, backIcon, signal } = require('./estilo');
 const respaldo = require('./respaldo');
 const { initBinCache } = require('./bin');
@@ -34,6 +35,7 @@ tgUser.init(DATA_DIR);
 users.init(DATA_DIR, PANEL_PASSWORD);
 solicitudes.init(DATA_DIR);
 pagos.init(DATA_DIR);
+cerebro.init(DATA_DIR);
 
 const app = express();
 app.set('trust proxy', 1);   // Render pone un proxy delante: así req.ip es la IP real
@@ -290,6 +292,7 @@ setInterval(() => {
     s.tickAvisos().catch(e => s.log('Error en avisos: ' + e.message));
     s.tickSchedules().catch(e => s.log('Error en mensajes programados: ' + e.message));
   }
+  cerebro.tick();
   vigilar().catch(e => console.error('[Vigilancia] ' + e.message));
 }, 60 * 1000);
 
@@ -1109,8 +1112,9 @@ app.get('/s/:id/conocimiento', (req, res) => {
       <form method="post" action="/s/${s.id}/conocimiento/add">
         <input type="hidden" name="pendingId" value="${esc(p.id)}">
         <label>Palabras que la activan (separadas por coma)</label><input name="match" value="${esc(p.key)}" required>
-        <label>Respuesta</label><textarea name="reply" rows="3" required></textarea>
-        <button>Enseñar</button>
+        <label>Respuesta</label><textarea name="reply" rows="${p.sug ? 5 : 3}" required>${esc(p.sug || '')}</textarea>
+        ${p.sug ? '<p><small>Esto contestó la IA. Revísalo antes: lo que apruebes se lo dirá a todos.</small></p>' : ''}
+        <button>${p.sug ? 'Aprobar y aprender' : 'Enseñar'}</button>
       </form>
       <form method="post" action="/s/${s.id}/pendientes/${esc(p.id)}/ignore" style="margin-top:8px"><button class="ghost">Ignorar</button></form>
     </div>`).join('');
@@ -1123,6 +1127,13 @@ app.get('/s/:id/conocimiento', (req, res) => {
       </form>
       <form method="post" action="/s/${s.id}/conocimiento/${esc(r.id)}/delete" onsubmit="return confirm('¿Borrar esta respuesta?')" style="margin-top:8px"><button class="danger">Borrar</button></form>
     </details>`).join('') || '<p><small>Todavía no hay respuestas propias. Agrega la primera arriba.</small></p>';
+  const mine = new Set(rules.map(r => r.bid).filter(Boolean)), shared = s.usesBrain ? cerebro.pairs().filter(p => !mine.has(p.id)) : [];
+  const brainHtml = !req.isAdmin || !s.usesGeneral ? '' : `<section><h2>Compartido con Absolute IA</h2>
+    <p>${badge([cerebro.status() === 'Conectado' ? 'ok' : cerebro.ready() ? 'warn' : 'off', cerebro.status()])}</p>
+    ${cerebro.ready() ? `<p><small>${cerebro.pairs().length} respuestas y ${cerebro.lessons().length} lecciones para WhatsApp. Lo que apruebes aquí también lo aprende tu IA.</small></p>
+    <form method="post" action="/s/${s.id}/cerebro/actualizar"><button class="ghost">Actualizar ahora</button></form>
+    ${shared.map(p => `<details class="card" style="margin:8px 0"><summary><b>${esc(p.pregunta)}</b></summary><div class="log" style="margin-top:10px">${esc(p.respuesta)}</div>
+      <form method="post" action="/s/${s.id}/cerebro/${esc(p.id)}/olvidar" onsubmit="return confirm('¿Que los dos olviden esta respuesta?')" style="margin-top:8px"><button class="danger">Olvidar</button></form></details>`).join('')}` : '<p><small>Falta poner <b>ABSOLUTE_IA_TOKEN</b> en Render, Environment.</small></p>'}</section>`;
   const ver = req.query.ver === 'pendientes' ? 'pendientes' : req.query.ver === 'varias' ? 'varias' : '';
   const tab = (v, t) => `<a href="/s/${s.id}/conocimiento${v ? '?ver=' + v : ''}" class="${ver === v ? 'on' : ''}">${t}</a>`;
   res.send(page('Conocimiento · ' + s.label, `${topBar(req)}
@@ -1159,15 +1170,17 @@ app.get('/s/:id/conocimiento', (req, res) => {
   <section><h2>Respuestas propias (${rules.length})</h2>
     <p><small>Toca una para editarla.</small></p>
     ${rulesHtml}
-  </section>`}`));
+  </section>${brainHtml}`}`));
 });
 const backToKb = (res, s, msg, ver = '') => res.redirect(`/s/${s.id}/conocimiento?${ver ? 'ver=' + ver + '&' : ''}msg=` + encodeURIComponent(msg));
 app.post('/s/:id/conocimiento/add', (req, res) => {
   const s = get(req, res); if (!s) return;
+  const asked = req.body.pendingId ? s.pending.find(p => p.id === String(req.body.pendingId))?.q : '';
   const r = s.addRule(req.body.match, req.body.reply);
   const back = req.body.pendingId ? 'pendientes' : '';
   if (r.error) return backToKb(res, s, 'Error: ' + r.error, back);
   if (req.body.pendingId) s.dismissPending(String(req.body.pendingId));
+  s.shareRule(r.rule, asked).catch(e => s.log('Error al guardar en Absolute IA: ' + e.message));
   s.log(`Conocimiento: respuesta agregada (“${r.rule.match}”).`);
   backToKb(res, s, `Listo, ya sabe contestar “${r.rule.match}”.${r.learned ? ` También resolvió ${r.learned} pregunta(s) pendiente(s).` : ''}`, back);
 });
@@ -1180,15 +1193,21 @@ app.post('/s/:id/conocimiento/import', (req, res) => {
 app.post('/s/:id/conocimiento/:rid/edit', (req, res) => {
   const s = get(req, res); if (!s) return;
   const r = s.updateRule(req.params.rid, req.body.match, req.body.reply);
+  if (r.ok) s.shareRule(r.rule).catch(e => s.log('Error al guardar en Absolute IA: ' + e.message));
   backToKb(res, s, r.error ? 'Error: ' + r.error : `Respuesta “${r.rule.match}” guardada.${r.learned ? ` Resolvió ${r.learned} pregunta(s) pendiente(s).` : ''}`);
 });
 app.post('/s/:id/conocimiento/:rid/delete', (req, res) => {
   const s = get(req, res); if (!s) return;
+  const bid = s.config.autoReplyRules.find(x => x.id === req.params.rid)?.bid;
   s.deleteRule(req.params.rid);
+  if (bid && s.usesBrain) cerebro.forget(bid).then(ok => { if (!ok) s.log('No se pudo borrar esa respuesta en Absolute IA.'); });
   backToKb(res, s, 'Respuesta borrada.');
 });
 app.post('/s/:id/pendientes/:pid/ignore', (req, res) => { const s = get(req, res); if (!s) return; s.dismissPending(req.params.pid); backToKb(res, s, 'Pregunta ignorada.', 'pendientes'); });
 app.post('/s/:id/pendientes/clear', (req, res) => { const s = get(req, res); if (!s) return; s.clearPending(); backToKb(res, s, 'Se ignoraron todas las preguntas pendientes.', 'pendientes'); });
+
+app.post('/s/:id/cerebro/actualizar', adminOnly, async (req, res) => { const s = get(req, res); if (!s) return; backToKb(res, s, await cerebro.sync() ? 'Actualizado desde Absolute IA.' : 'No se pudo actualizar. Absolute IA: ' + cerebro.status() + '.'); });
+app.post('/s/:id/cerebro/:bid/olvidar', adminOnly, async (req, res) => { const s = get(req, res); if (!s) return; backToKb(res, s, s.usesBrain && await cerebro.forget(req.params.bid) ? 'Listo, los dos la olvidaron.' : 'No se pudo borrar. Absolute IA: ' + cerebro.status() + '.'); });
 
 // ---- Inventario de eSIMs con código de acceso (solo admin) ----
 const fmtPhone = p => { const d = users.phoneKey(p); return d.length === 10 ? `${d.slice(0, 3)} ${d.slice(3, 6)} ${d.slice(6)}` : d; };

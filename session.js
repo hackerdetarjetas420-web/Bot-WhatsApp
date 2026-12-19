@@ -11,6 +11,7 @@ const { parseContacts, fillTemplate } = require('./contacts');
 const { handleBinCommand } = require('./bin');
 const { loadKnowledge, loadKnowledgeFiles } = require('./knowledge');
 const ia = require('./ia');
+const cerebro = require('./cerebro');
 const { askAI } = ia;
 const tgUser = require('./telegram-user');
 const perfil = require('./perfil');
@@ -347,6 +348,7 @@ class Session {
       }
     }
     this.savePending();
+    return found || this.pending.find(p => p.key === key) || null;
   }
   pendingSorted() { return [...this.pending].sort((a, b) => b.count - a.count || b.at - a.at); }
   dismissPending(id) { this.pending = this.pending.filter(p => p.id !== id); this.savePending(); }
@@ -977,7 +979,20 @@ class Session {
     const matched = [...byRule.keys()].filter(Boolean).length;
     return matched < 2 ? [join(texts)] : [...byRule.values()].map(join);
   }
-  allRules() { return [...this.catalogRules(), ...(this.config.autoReplyRules || []), ...this.knowledge()]; }
+  // El cerebro compartido es solo para los números propios del dueño, nunca para los de un cliente.
+  get usesBrain() { return cerebro.ready() && this.usesGeneral; }
+  allRules() { return [...this.catalogRules(), ...(this.config.autoReplyRules || []), ...this.knowledge(), ...(this.usesBrain ? cerebro.rules() : [])]; }
+  // Manda al cerebro compartido una respuesta que el dueño acaba de aprobar o corregir.
+  async shareRule(rule, question = '') {
+    if (!this.usesBrain || /^(audio|video):/i.test(rule.reply)) return false;
+    const old = rule.bid, q = question || rule.bq || rule.match.split(',')[0].trim();
+    const id = await cerebro.learn(q, rule.reply.split('||')[0].trim());
+    if (!id) { this.log('No se pudo guardar en Absolute IA “' + q.slice(0, 60) + '”. La respuesta sí quedó en el bot.'); return false; }
+    rule.bid = id; rule.bq = q; this.save();
+    if (old && old !== id) await cerebro.forget(old);
+    this.log('Guardado también en Absolute IA: “' + q.slice(0, 60) + '”.');
+    return true;
+  }
 
   // Decide y manda la respuesta a un mensaje (o a varios ya juntados).
   async answer(m, text, kind, flKey) {
@@ -1032,7 +1047,7 @@ class Session {
       if (flow.after) await flow.after();
       return;
     }
-    let reply = null, fromTg = false, fromAi = false, photo = '';
+    let reply = null, fromTg = false, fromAi = false, photo = '', pend = null;
     // Puente de Telegram: manda el mensaje a un bot de Telegram y usa su respuesta (si está activado).
     if (c.tgBridgeEnabled && c.tgBot && text && isPrivate) {
       this.tgBusy = this.tgBusy || new Set();
@@ -1088,13 +1103,18 @@ class Session {
         if (this.topics.size > 2000) { const cut = Date.now() - 10 * 60000; for (const [k, v] of this.topics) if (v.at < cut) this.topics.delete(k); }
       } else {
         // El conocimiento no tuvo respuesta: se guarda para enseñarla desde el panel.
-        try { this.notePending((m.key.participant || jid).split('@')[0], text); } catch (e) { console.error(`[${this.id}] Pendientes: ${e.message}`); }
+        try { pend = this.notePending((m.key.participant || jid).split('@')[0], text); } catch (e) { console.error(`[${this.id}] Pendientes: ${e.message}`); }
       }
     }
     if (!reply && isPrivate && kind && !text) reply = c.autoReplyMedia || null;  // 2) foto/audio: solo en privado
     if (!reply && isPrivate && text && !GREETING_RE.test(norm(text))) {  // 3) IA: pregunta que no está en el conocimiento (aunque sea la primera)
       const ai = await askAI(text, { context: this.aiContext(), history: this.chatHistory(flKey) });
       if (ai) { reply = ai; fromAi = true; this.bump('ai'); this.greeted.set(jid, now); this.log('🤖 Respuesta de IA para ' + jid.split('@')[0] + '.'); }
+      else if (this.usesBrain) {                             // Groq no contestó: se le pregunta a Absolute IA
+        const b = await cerebro.ask(text, { context: this.aiContext(), history: this.chatHistory(flKey) });
+        if (b) { reply = b.text; fromAi = true; this.bump('ai'); this.greeted.set(jid, now); this.log('🧠 Respuesta de Absolute IA para ' + jid.split('@')[0] + '.'); }
+      }
+      if (fromAi && pend) { pend.sug = reply.slice(0, 2000); this.savePending(); }   // propuesta para que el dueño la apruebe
     }
     if (!reply && isPrivate) {                               // 4) bienvenida: solo en privado (con descanso)
       const cd = Math.max(0, Number(c.autoReplyCooldownMin) || 0) * 60000;
@@ -1169,7 +1189,8 @@ class Session {
       if ((size += l.length) > 8000) break;
       lines.push(l);
     }
-    return [perfil.aiText(this.config.profile), String(this.config.aiPrompt || '').trim(), lines.length ? 'Respuestas oficiales del negocio:\n' + lines.join('\n') : ''].filter(Boolean).join('\n\n');
+    const lessons = this.usesBrain && cerebro.lessons().length ? 'Lo que el dueño enseñó:\n' + cerebro.lessons().map(x => '- ' + x).join('\n').slice(0, 3000) : '';
+    return [perfil.aiText(this.config.profile), lessons, String(this.config.aiPrompt || '').trim(), lines.length ? 'Respuestas oficiales del negocio:\n' + lines.join('\n') : ''].filter(Boolean).join('\n\n');
   }
 
   // ---- puente de Telegram ----
