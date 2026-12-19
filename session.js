@@ -5,12 +5,13 @@ const path = require('path');
 const QRCode = require('qrcode');
 const pino = require('pino');
 const {
-  default: makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, Browsers
+  default: makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, Browsers, downloadMediaMessage
 } = require('@whiskeysockets/baileys');
 const { parseContacts, fillTemplate } = require('./contacts');
 const { handleBinCommand } = require('./bin');
 const { loadKnowledge, loadKnowledgeFiles } = require('./knowledge');
-const { askAI } = require('./ia'); // respaldo con IA (OpenAI)
+const ia = require('./ia');
+const { askAI } = ia;
 const tgUser = require('./telegram-user');
 const perfil = require('./perfil');
 const agenda = require('./agenda');
@@ -160,6 +161,7 @@ const DEFAULTS = {
   knowledgeFile: '', useGeneralKnowledge: 'auto', aiPrompt: '', profile: null,
   notifyNumber: '', handoffEnabled: true, handoffOnReply: true, handoffHours: 3,
   handoffMessage: '🙌 Claro, te paso con una persona. En un momento te contestan por aquí.',
+  audioEnabled: true, audioPerDay: 30,
   bookingEnabled: false, bookingMode: 'ambos', schedules: [], weeklyEnabled: true,
   tgBridgeEnabled: false,
   tgBot: '',
@@ -179,6 +181,7 @@ function readJson(file, fallback) {
 }
 const MAX_RULES = 500, MAX_PENDING = 100;
 const SCHEDULE_GAP_MS = 3000;
+const MAX_AUDIO_SECONDS = 180;
 const GATHER_MS = 2500;   // espera para juntar mensajes seguidos del mismo cliente
 // audio:/video: solo mandan archivos multimedia del repo, nunca otro archivo (código, usuarios, claves).
 const AUDIO_TYPES = { '.ogg': 'audio/ogg; codecs=opus', '.opus': 'audio/ogg; codecs=opus', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4' };
@@ -412,7 +415,7 @@ class Session {
   }
   // Suma de los últimos n días, sin contar hoy si skipToday.
   totals(n, skipToday = false) {
-    const t = { answered: 0, ai: 0, unknown: 0, human: 0, bookings: 0 };
+    const t = { answered: 0, audio: 0, ai: 0, unknown: 0, human: 0, bookings: 0 };
     for (let i = skipToday ? 1 : 0; i < n + (skipToday ? 1 : 0); i++) { const d = this.stats[localNow(Date.now() - i * DAY).day]; for (const k in t) t[k] += d?.[k] || 0; }
     return t;
   }
@@ -905,10 +908,15 @@ class Session {
     else if (!isPrivate) return;                             // ni estados ni canales
     if (isPrivate && this.isPaused(m)) return;               // lo está atendiendo una persona
     if (isPrivate && Session.isBot(this.chatKeys(m))) return; // otro número de este panel: evita que dos bots platiquen sin fin
-    const text = this.getText(m).trim();
+    let text = this.getText(m).trim();
     if (/^\s*[.!/](bin|ban)\b/i.test(text)) return;          // .bin y .ban los atienden sus propias funciones
-    const kind = this.mediaKind(m);
+    let kind = this.mediaKind(m);
     if (!text && !kind) return;                              // sin texto ni archivo: nada que atender
+    if (isPrivate && kind === 'audio' && !text && !(c.tgBridgeEnabled && c.tgBot)) {   // nota de voz: se pasa a texto y sigue como mensaje normal
+      const said = await this.hearAudio(m);
+      if (this.isPaused(m)) return;
+      if (said) { text = said; kind = 'voz'; }
+    }
     const flKey = isGroup ? jid + ':' + (m.key.participant || '') : jid;
     if (c.tgBridgeEnabled && c.tgBot && text && isPrivate) {  // el puente de Telegram lleva su propio control de consultas
       if (Date.now() - (this.lastAuto.get(flKey) || 0) < 5000) return; // anti-rebote
@@ -921,6 +929,22 @@ class Session {
     if (box.running) return;
     box.running = true;
     this.drainInbox(flKey, box).catch(e => this.log('Error en respuesta automática: ' + e.message));
+  }
+
+  // Nota de voz → texto. Devuelve null si está apagado, no hay IA, es muy larga, se acabó el límite del día o no se entendió.
+  async hearAudio(m) {
+    const c = this.config, a = this.innerMsg(m).audioMessage, who = m.key.remoteJid.split('@')[0];
+    if (!c.audioEnabled || !ia.ready() || !a) return null;
+    const limit = Math.max(0, Number(c.audioPerDay) || 0);
+    if ((this.stats[localNow().day]?.audio || 0) >= limit) { this.log('Nota de voz sin escuchar de ' + who + ': se llegó al límite del día (' + limit + ').'); return null; }
+    if (Number(a.seconds || 0) > MAX_AUDIO_SECONDS) { this.log('Nota de voz sin escuchar de ' + who + ': dura más de ' + MAX_AUDIO_SECONDS / 60 + ' minutos.'); return null; }
+    this.bump('audio');                                        // se cuenta antes para que varias a la vez no pasen el límite
+    try {
+      const buf = await downloadMediaMessage(m, 'buffer', {}, { logger: pino({ level: 'silent' }), reuploadRequest: this.sock?.updateMediaMessage });
+      const text = await ia.transcribe(buf, a.mimetype);
+      this.log(text ? 'Nota de voz de ' + who + ' pasada a texto.' : 'No se entendió la nota de voz de ' + who + '.');
+      return text;
+    } catch (e) { this.log('No se pudo escuchar la nota de voz de ' + who + ': ' + e.message); return null; }
   }
 
   // Espera un momento por si el cliente sigue escribiendo y contesta todo lo que se juntó, un chat a la vez.
@@ -943,7 +967,7 @@ class Session {
     if (!texts.length) return items.slice(-1);                // solo fotos o audios: un aviso basta
     const real = texts.filter(x => !GREETING_RE.test(norm(x.text)));
     texts = real.length ? real : texts.slice(-1);
-    const join = list => ({ m: list[list.length - 1].m, kind: list[list.length - 1].kind, text: list.map(x => x.text).join('\n') });
+    const join = list => ({ m: list[list.length - 1].m, kind: list.some(x => x.kind === 'voz') ? 'voz' : list[list.length - 1].kind, text: list.map(x => x.text).join('\n') });
     const rules = this.allRules(), byRule = new Map();
     for (const x of texts) {
       const r = findRule(rules, x.text, []);
@@ -1003,7 +1027,7 @@ class Session {
       this.lastAuto.set(flKey, now); this.greeted.set(jid, now);
       await this.showTyping(jid, flow.text);
       await this.sock.sendMessage(jid, { text: flow.text });
-      this.recordMsg(this.phoneOf(m) || jid.split('@')[0], text, flow.text);
+      this.recordMsg(this.phoneOf(m) || jid.split('@')[0], (kind === 'voz' ? '🎤 ' : '') + text, flow.text);
       this.rememberChat(flKey, text, flow.text);
       if (flow.after) await flow.after();
       return;
@@ -1090,7 +1114,8 @@ class Session {
       const opts = reply.split('||').map(x => x.trim()).filter(Boolean);
       if (opts.length) reply = opts[Math.floor(Math.random() * opts.length)];
     }
-    const tipo = kind === 'imagen' ? 'foto' : (kind || 'mensaje');
+    const said = (kind === 'voz' ? '🎤 ' : '') + text;
+    const tipo = kind === 'voz' ? 'audio' : kind === 'imagen' ? 'foto' : (kind || 'mensaje');
     if (!literal) reply = reply.replace(/\{tipo\}/gi, tipo).replace(/\\n/g, '\n');  // \n en el texto = salto de línea real
     this.lastAuto.set(flKey, now);
     const who = jid.split('@')[0];
@@ -1102,7 +1127,7 @@ class Session {
       await this.showTyping(jid, name, 'recording');          // muestra "grabando audio..."
       await this.sock.sendMessage(jid, { audio: fs.readFileSync(media.file), mimetype: media.mimetype, ptt: true });
       this.log('Audio (' + name + ') enviado a ' + who + '.');
-      this.recordMsg(who, text || ('[' + tipo + ']'), reply);
+      this.recordMsg(who, said || ('[' + tipo + ']'), reply);
       return;
     }
     const vm = literal ? null : /^video:/i.exec(reply);                       // respuesta tipo video:nombre.mp4  (o  video:nombre.mp4 | texto)
@@ -1116,14 +1141,14 @@ class Session {
       await this.showTyping(jid, caption || 'video', 'recording');  // muestra "grabando video..."
       await this.sock.sendMessage(jid, { video: fs.readFileSync(media.file), mimetype: media.mimetype, caption: caption || undefined });
       this.log('Video (' + name + ') enviado a ' + who + '.');
-      this.recordMsg(who, text || ('[' + tipo + ']'), reply);
+      this.recordMsg(who, said || ('[' + tipo + ']'), reply);
       return;
     }
     await this.showTyping(jid, reply);                        // muestra "escribiendo..." antes del texto
     if (photo && fs.existsSync(photo)) await this.sock.sendMessage(jid, { image: fs.readFileSync(photo), caption: String(reply) });
     else await this.sock.sendMessage(jid, { text: String(reply) });
     this.log('Respuesta automática enviada a ' + who + '.');
-    this.recordMsg(who, text || ('[' + tipo + ']'), reply);
+    this.recordMsg(who, said || ('[' + tipo + ']'), reply);
     if (isPrivate && text && !fromTg) this.rememberChat(flKey, text, reply);
   }
 

@@ -1,63 +1,68 @@
-// Respaldo con IA de OpenAI.
-// Cuando el bot NO encuentra respuesta en tu conocimiento (.txt), le pregunta a
-// OpenAI y usa su respuesta.
-//
-// Para activarlo, en Render agrega la variable de entorno:
-//   OPENAI_API_KEY = tu api key (empieza con sk-...)
-// Opcionales:
-//   OPENAI_MODEL   = modelo a usar (por defecto gpt-4o-mini)
-//   IA_PROMPT      = instrucciones base para el asistente
-//
-// Si no hay OPENAI_API_KEY, askAI devuelve null y el bot sigue igual que antes.
-
-const DEFAULT_MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
-
+// IA del bot: contesta lo que no está en el conocimiento y pasa a texto las notas de voz.
+// En Render → Environment pon UNA de estas claves:
+//   GROQ_API_KEY    texto y audio (recomendada)
+//   OPENAI_API_KEY  se usa solo si no hay clave de Groq
+// Opcionales: IA_MODEL (modelo de texto), IA_AUDIO_MODEL (modelo de audio), IA_PROMPT (instrucciones base).
+// Sin clave, askAI y transcribe devuelven null y el bot sigue funcionando con su conocimiento.
 const DEFAULT_PROMPT = process.env.IA_PROMPT ||
   'Eres un asistente de atención al cliente por WhatsApp. Responde en español, ' +
   'breve y claro (máximo 4 líneas), con buena onda. No inventes datos del negocio ' +
   '(precios, dirección, horarios, teléfonos): si no los sabes, di que con gusto los ' +
   'confirmas y sugiere dejar su pregunta. Para temas generales sí responde directo.';
 
-// context: datos del negocio · history: mensajes anteriores [{ role, content }]
-async function askAI(userText, { context = '', history = [] } = {}) {
-  const key = process.env.OPENAI_API_KEY;
-  if (!key || !userText) return null;
+function provider() {
+  const { GROQ_API_KEY, OPENAI_API_KEY, OPENAI_MODEL, IA_MODEL, IA_AUDIO_MODEL } = process.env;
+  if (GROQ_API_KEY) return { name: 'Groq', key: GROQ_API_KEY.trim(), base: 'https://api.groq.com/openai/v1', model: IA_MODEL || 'openai/gpt-oss-120b', audio: IA_AUDIO_MODEL || 'whisper-large-v3-turbo' };
+  if (OPENAI_API_KEY) return { name: 'OpenAI', key: OPENAI_API_KEY.trim(), base: 'https://api.openai.com/v1', model: IA_MODEL || OPENAI_MODEL || 'gpt-4o-mini', audio: IA_AUDIO_MODEL || 'whisper-1' };
+  return null;
+}
+const ready = () => Boolean(provider());
 
-  const system = context ? (DEFAULT_PROMPT + '\n\nInformación del negocio (única fuente para sus datos):\n' + context) : DEFAULT_PROMPT;
-
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 15000);
-
+async function call(p, url, options, what) {
   try {
-    const res = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key },
-      body: JSON.stringify({
-        model: DEFAULT_MODEL,
-        temperature: 0.4,
-        max_tokens: 400,
-        messages: [
-          { role: 'system', content: system },
-          ...history,
-          { role: 'user', content: String(userText).slice(0, 1500) }
-        ]
-      }),
-      signal: ctrl.signal
-    });
+    const res = await fetch(p.base + url, { ...options, headers: { Authorization: 'Bearer ' + p.key, ...options.headers }, signal: AbortSignal.timeout(25000) });
     if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      console.error('[IA] OpenAI respondió HTTP ' + res.status + ' ' + errText.slice(0, 300));
+      const t = await res.text().catch(() => '');
+      console.error(`[IA] ${p.name} (${what}) respondió HTTP ${res.status}${res.status === 401 ? ': la clave no es válida' : res.status === 429 ? ': se llegó al límite de uso' : ''} ${t.slice(0, 200)}`);
       return null;
     }
-    const data = await res.json();
-    const text = data?.choices?.[0]?.message?.content?.trim();
-    return text || null;
+    return await res.json();
   } catch (e) {
-    console.error('[IA] Error al consultar OpenAI: ' + (e?.message || e));
+    console.error(`[IA] Error al consultar ${p.name} (${what}): ` + (e?.message || e));
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
-module.exports = { askAI };
+// context: datos del negocio · history: mensajes anteriores [{ role, content }]
+async function askAI(userText, { context = '', history = [] } = {}) {
+  const p = provider();
+  if (!p || !userText) return null;
+  const system = context ? (DEFAULT_PROMPT + '\n\nInformación del negocio (única fuente para sus datos):\n' + context) : DEFAULT_PROMPT;
+  const body = {
+    model: p.model, temperature: 0.4,
+    messages: [{ role: 'system', content: system }, ...history, { role: 'user', content: String(userText).slice(0, 1500) }]
+  };
+  if (p.name === 'Groq') { body.max_completion_tokens = 1200; if (/gpt-oss/.test(p.model)) body.reasoning_effort = 'low'; }  // los tokens de razonamiento también cuentan
+  else body.max_tokens = 400;
+  const data = await call(p, '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, 'texto');
+  return data?.choices?.[0]?.message?.content?.trim() || null;
+}
+
+// Frases que el modelo suele inventar cuando el audio viene en silencio.
+const GHOST = /^(subt[ií]tulos? (por|realizados|creados)|gracias por ver (el|este) v[ií]deo|amara\.org|suscr[ií]bete)/i;
+async function transcribe(buffer, mimetype = 'audio/ogg') {
+  const p = provider();
+  if (!p || !buffer?.length || buffer.length > 20 * 1024 * 1024) return null;
+  const type = String(mimetype).split(';')[0].trim().toLowerCase();
+  const ext = { 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/wav': 'wav', 'audio/webm': 'webm', 'audio/flac': 'flac' }[type] || 'ogg';
+  const form = new FormData();
+  form.append('file', new Blob([buffer], { type }), 'audio.' + ext);
+  form.append('model', p.audio);
+  form.append('language', 'es');
+  form.append('response_format', 'json');
+  const data = await call(p, '/audio/transcriptions', { method: 'POST', body: form }, 'audio');
+  const text = String(data?.text || '').replace(/\s+/g, ' ').trim();
+  return /[\p{L}\p{N}]{2}/u.test(text) && !GHOST.test(text) ? text.slice(0, 1500) : null;
+}
+
+module.exports = { askAI, transcribe, ready };

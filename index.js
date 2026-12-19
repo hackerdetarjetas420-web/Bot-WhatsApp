@@ -4,6 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { Session, DAY, localNow, contactKey } = require('./session');
 const agenda = require('./agenda');
+const ia = require('./ia');
 const { CSS, icon, chevron, backIcon, signal } = require('./estilo');
 const respaldo = require('./respaldo');
 const { initBinCache } = require('./bin');
@@ -501,6 +502,9 @@ app.get('/s/:id', (req, res) => {
     <textarea name="autoReplyMedia" rows="2">${esc(c.autoReplyMedia)}</textarea>
     <label>No repetir la bienvenida al mismo contacto (minutos)</label>
     <input name="autoReplyCooldownMin" type="number" min="0" value="${c.autoReplyCooldownMin}">
+    <label class="chk"><input type="checkbox" name="audioEnabled" ${c.audioEnabled ? 'checked' : ''}> Entender notas de voz (hasta 3 minutos)</label>
+    ${ia.ready() ? '' : `<p role="status">${A ? 'Para la IA y las notas de voz falta tu clave: ponla en Render, Environment, como <b>GROQ_API_KEY</b>.' : 'Las notas de voz y la IA todavía no están disponibles en tu plan.'}</p>`}
+    ${A ? `<label>Máximo de notas de voz al día en este número</label><input name="audioPerDay" type="number" min="0" max="1000" value="${esc(c.audioPerDay)}">` : ''}
     <label>Instrucciones para la IA (opcional: tono, giro del negocio, datos que debe saber)</label>
     <textarea name="aiPrompt" rows="3" maxlength="2000" placeholder="Somos una pizzería en Cancún. Solo entrega a domicilio.">${esc(c.aiPrompt || '')}</textarea>
     <button>Guardar</button></section></form>` },
@@ -553,7 +557,7 @@ app.get('/s/:id', (req, res) => {
         var g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(m,0,0,c.width,c.height);d.value=c.toDataURL('image/jpeg',.82);URL.revokeObjectURL(u);i.textContent='Foto lista.';b.disabled=false;};
       m.onerror=function(){i.textContent='No se pudo leer esa foto. Prueba con otra.';f.value='';b.disabled=false;};m.src=u;});})();</script>` },
     resumen: { name: 'Resumen', info: () => s.totals(7).answered + ' mensajes contestados en 7 días', html: () => { const a = s.totals(7), m = s.totals(30); return `<section><h2>Cómo va tu bot</h2>
-    <div class="tablewrap"><table><tr><th></th><th>7 días</th><th>30 días</th></tr>${[['Mensajes contestados', 'answered'], ['Contestados con IA', 'ai'], ['Preguntas que no supo', 'unknown'], ['Pasados a una persona', 'human'], ['Citas y pedidos', 'bookings']].map(([t, k]) => `<tr><td>${t}</td><td>${a[k]}</td><td>${m[k]}</td></tr>`).join('')}</table></div></section>
+    <div class="tablewrap"><table><tr><th></th><th>7 días</th><th>30 días</th></tr>${[['Mensajes contestados', 'answered'], ['Notas de voz escuchadas', 'audio'], ['Contestados con IA', 'ai'], ['Preguntas que no supo', 'unknown'], ['Pasados a una persona', 'human'], ['Citas y pedidos', 'bookings']].map(([t, k]) => `<tr><td>${t}</td><td>${a[k]}</td><td>${m[k]}</td></tr>`).join('')}</table></div></section>
   <form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="resumen"><section><h2>Resumen semanal</h2>
     <label class="chk"><input type="checkbox" name="weeklyEnabled" ${c.weeklyEnabled ? 'checked' : ''}> Mandármelo por WhatsApp cada lunes</label>
     ${s.ownerPhone ? '' : `<p role="status">Para recibirlo, <a href="/s/${s.id}?ver=persona">pon tu número personal</a>.</p>`}<button>Guardar</button></section></form>`; } },
@@ -797,7 +801,7 @@ const SAVERS = {
     c.kickMessage = String(b.kickMessage || '');
     c.binCommandEnabled = b.binCommandEnabled === 'on';
   },
-  respuestas(c, b) {
+  respuestas(c, b, isAdmin) {
     c.autoReplyEnabled = b.autoReplyEnabled === 'on';
     c.autoReplyWelcome = String(b.autoReplyWelcome || '');
     c.ownerWelcome = String(b.ownerWelcome || '');
@@ -805,6 +809,8 @@ const SAVERS = {
     c.autoReplyMedia = String(b.autoReplyMedia || '');
     c.autoReplyCooldownMin = Math.max(0, Number(b.autoReplyCooldownMin) || 0);
     c.aiPrompt = String(b.aiPrompt || '').trim().slice(0, 2000);
+    c.audioEnabled = b.audioEnabled === 'on';
+    if (isAdmin && b.audioPerDay !== undefined) c.audioPerDay = Math.min(1000, Math.max(0, Math.floor(Number(b.audioPerDay) || 0)));   // lo paga el admin
   },
   respeto(c, b) {
     c.respectEnabled = b.respectEnabled === 'on';
@@ -828,7 +834,7 @@ app.post('/s/:id/save', (req, res) => {
   const sec = String(req.body.seccion || '');
   if (!Object.hasOwn(SAVERS, sec)) return res.redirect('/s/' + s.id);
   if (sec === 'avanzado' && !req.isAdmin) return res.status(403).send('Solo el administrador puede hacer esto.');
-  SAVERS[sec](s.config, req.body);
+  SAVERS[sec](s.config, req.body, req.isAdmin);
   s.save(); s.log('Configuración guardada (' + sec + ').');
   res.redirect(`/s/${s.id}?ver=${sec}&ok=1`);
 });
