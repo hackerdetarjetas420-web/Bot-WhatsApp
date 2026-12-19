@@ -12,7 +12,7 @@ const { handleBinCommand } = require('./bin');
 const { loadKnowledge, loadKnowledgeFiles } = require('./knowledge');
 const ia = require('./ia');
 const cerebro = require('./cerebro');
-const { askAI } = ia;
+const { RULE: ia_RULE, askAI } = ia;
 const tgUser = require('./telegram-user');
 const perfil = require('./perfil');
 const agenda = require('./agenda');
@@ -236,8 +236,9 @@ class Session {
     this.msgLog = (() => { const v = readJson(this.msgFile, []); return Array.isArray(v) ? v : []; })();
     this.sock = null; this.connection = 'Desconectado'; this.qr = ''; this.pairingCode = '';
     this.registered = false; this.lastError = ''; this.needsRelink = false;
+    this.paired = false; this.pairing = false; this.pairError = ''; this.pairUntil = 0; this.savingCreds = Promise.resolve();
     this.connecting = false; this.retryTimer = null; this.retries = 0; this.stopped = false;
-    this.groupList = []; this.recent = new Map(); this.warnings = new Map(); this.logs = [];
+    this.groupList = readJson(path.join(dir, 'grupos.json'), []); if (!Array.isArray(this.groupList)) this.groupList = []; this.recent = new Map(); this.warnings = new Map(); this.logs = [];
     this.greeted = new Map(); this.lastAuto = new Map(); this.rudeWarned = new Map(); this.topics = new Map();
     this.inbox = new Map(); this.chats = new Map();
     this.lastSent = Date.now(); this.sendingAvisos = false; this.bcRunning = false;
@@ -595,6 +596,8 @@ class Session {
   get rentalOk() { return this.config.active && !this.expired; }
   get daysLeft() { return this.config.expiresAt ? Math.ceil((this.config.expiresAt - Date.now()) / DAY) : null; }
   get isConnected() { return Boolean(this.sock) && this.connection === 'Conectado'; }
+  // ¿Ya se vinculó alguna vez? Sin sesión guardada no tiene caso pedir un QR que nadie va a escanear.
+  get hasSession() { const c = readJson(path.join(this.authDir, 'creds.json'), null); return Boolean(c?.account); }
   isManagedGroup(jid) { return this.config.groupJids.includes(jid); }
   // ¿Puede usar el conocimiento general (los datos del negocio del admin)?
   // 'si' / 'no' lo decide el admin; en 'auto' solo los números propios, nunca los de un cliente.
@@ -641,39 +644,56 @@ class Session {
     this.connection = 'Conectando'; this.needsRelink = false;
     let socket;
     try {
-      const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
-      this.registered = Boolean(state.creds.registered);
-      socket = makeWASocket({ version: await waVersion(), auth: state, logger: pino({ level: 'silent' }), printQRInTerminal: false, browser: Browsers.ubuntu('Chrome'), markOnlineOnConnect: false });
+      await this.savingCreds;   // al reiniciar tras vincular, primero terminan de guardarse las credenciales
+      let { state, saveCreds } = await useMultiFileAuthState(this.authDir);
+      // Un código que no se llegó a usar deja la sesión a medias ("me" sin "account"). Con eso WhatsApp rechaza
+      // todo lo que siga, hasta el QR: se empieza de cero. Una sesión ya vinculada siempre tiene "account".
+      if (state.creds?.me && !state.creds.account && !this.paired) {
+        fs.rmSync(this.authDir, { recursive: true, force: true });
+        ({ state, saveCreds } = await useMultiFileAuthState(this.authDir));
+      }
+      if (state.creds?.account) this.paired = true;
+      this.registered = this.paired;
+      // Con código se da más tiempo por vuelta: si no, WhatsApp cierra a los ~2 min y medio y el código ya no sirve.
+      socket = makeWASocket({ ...(this.pairing ? { qrTimeout: 60_000 } : {}), version: await waVersion(), auth: state, logger: pino({ level: 'silent' }), printQRInTerminal: false, browser: Browsers.ubuntu('Chrome'), markOnlineOnConnect: false });
       this.sock = socket;
       // Se recuerda qué mensajes manda el bot para distinguirlos de los que escribe el dueño en su celular.
       const send = socket.sendMessage.bind(socket);
       socket.sendMessage = async (...a) => { const r = await send(...a); if (r?.key?.id) { this.sentIds.add(r.key.id); if (this.sentIds.size > 1000) this.sentIds.delete(this.sentIds.values().next().value); } return r; };
       socket.ev.on('creds.update', async () => {
         if (this.sock !== socket) return;
-        await saveCreds();
-        this.registered = Boolean(state.creds.registered);
+        if (state.creds?.account) this.registered = this.paired = true;
+        this.savingCreds = this.savingCreds.then(() => saveCreds()).catch(e => console.error(`[${this.id}] No se guardó la sesión: ${e.message}`));
+        await this.savingCreds;
       });
       socket.ev.on('connection.update', async u => {
         if (this.sock !== socket) return;
-        if (u.qr) { this.qr = await QRCode.toDataURL(u.qr); this.connection = 'Escanea el QR'; }
+        if (u.qr) { const img = await QRCode.toDataURL(u.qr); if (this.sock !== socket) return; this.qr = img; this.connection = 'Escanea el QR'; }
         if (u.connection === 'open') {
           this.connection = 'Conectado'; this.qr = ''; this.pairingCode = ''; this.retries = 0; this.lastError = '';
-          this.registered = true;
+          this.registered = this.paired = true; this.pairing = false; this.pairError = ''; this.pairUntil = 0;
           const me = digits(String(socket.user?.id || '').split(':')[0].split('@')[0]);
           if (me && this.config.phone !== me) { this.config.phone = me; this.save(); }
           if (!this.config.linkedAt) { this.config.linkedAt = Date.now(); this.save(); }
           this.log('WhatsApp conectado.');
-          this.refreshGroups();
+          this.refreshGroups(3000);
           this.applyProfileStatus();
           this.runBroadcast();
         }
         if (u.connection === 'close') {
           const err = u.lastDisconnect?.error;
           const code = Number(err?.output?.statusCode ?? err?.statusCode ?? 0);
+          const hadCode = Boolean(this.pairingCode);
           this.sock = null; this.qr = ''; this.pairingCode = ''; this.connection = 'Desconectado';
           this.lastError = `${code || ''} ${err?.message || ''}`.trim();
           if (!this.stopped) this.log(`Conexión cerrada. Código: ${code || '?'} · ${err?.message || 'sin detalle'}`);
           if (this.stopped) return;
+          if (!this.paired && (hadCode || this.pairing)) {   // se venció o WhatsApp no aceptó el código: se dice claro y no se insiste
+            this.pairing = false; this.pairUntil = 0;
+            this.pairError = code === 408 ? 'El código venció sin usarse. Genera otro y escríbelo luego luego.' : 'WhatsApp no aceptó el código. Genera uno nuevo.';
+            this.log(this.pairError);
+            return;
+          }
           if ([401, 403, 440].includes(code)) {
             // Sesión cerrada, número baneado o sesión abierta en otro lado: hay que volver a vincular.
             this.needsRelink = true;
@@ -688,8 +708,8 @@ class Session {
           }
         }
       });
-      socket.ev.on('groups.update', () => this.refreshGroups());
-      socket.ev.on('group-participants.update', () => this.refreshGroups());
+      socket.ev.on('groups.update', () => this.refreshGroups(5000));
+      socket.ev.on('group-participants.update', () => this.refreshGroups(5000));
       socket.ev.on('messages.upsert', async ({ messages, type }) => {
         if (this.sock !== socket || type !== 'notify') return;
         for (const m of messages) {
@@ -718,14 +738,32 @@ class Session {
     this.retryTimer = setTimeout(() => { this.retryTimer = null; this.connect(); }, delay);
   }
 
+  // Conexión nueva, sin restos de intentos anteriores: cada código o QR empieza limpio y dura completo.
+  async freshConnect(pairing) {
+    clearTimeout(this.retryTimer); this.retryTimer = null;
+    for (let i = 0; i < 40 && this.connecting; i++) await sleep(250);
+    const old = this.sock; this.sock = null;
+    if (old) try { old.end(undefined); } catch {}
+    await this.savingCreds;
+    if (this.hasSession) pairing = false;              // nunca borra una sesión ya vinculada
+    else fs.rmSync(this.authDir, { recursive: true, force: true });
+    Object.assign(this, { stopped: false, retries: 0, qr: '', pairingCode: '', pairUntil: 0, connection: 'Desconectado', pairing });
+    this.connect();
+  }
   async requestPairingCode(phone) {
-    // Si todavía no hay conexión en curso, la abre y espera a que WhatsApp esté listo (hasta ~25 s).
-    if (!this.sock && !this.connecting && !this.needsRelink) { this.stopped = false; this.retries = 0; this.connect(); }
-    for (let i = 0; i < 50 && this.connection !== 'Escanea el QR'; i++) await sleep(500);
-    if (!this.sock || this.connection !== 'Escanea el QR') throw new Error('WhatsApp no respondió a tiempo. Intenta de nuevo en un momento.');
-    const code = String(await this.sock.requestPairingCode(digits(phone))).toUpperCase();
-    this.pairingCode = code;
-    return code;
+    if (this.isConnected) throw new Error('Este número ya está conectado.');
+    if (this.needsRelink || this.paired || this.hasSession) throw new Error('Primero toca “Desvincular y conectar otro número”.');
+    if (this.pairBusy) throw new Error('Ya se está generando un código. Espera un momento.');
+    this.pairBusy = true; this.pairError = ''; this.pairingCode = '';
+    try {
+      await this.freshConnect(true);
+      for (let i = 0; i < 50 && this.connection !== 'Escanea el QR'; i++) await sleep(500);
+      if (!this.sock || this.connection !== 'Escanea el QR') throw new Error('WhatsApp no respondió a tiempo. Intenta de nuevo en un momento.');
+      const code = String(await this.sock.requestPairingCode(digits(phone))).toUpperCase();
+      this.pairingCode = code; this.pairUntil = Date.now() + 3 * 60000;
+      return code;
+    } catch (e) { this.pairing = false; this.pairError = e.message; throw e; }
+    finally { this.pairBusy = false; }
   }
 
   async stop() {
@@ -743,7 +781,7 @@ class Session {
     if (s) { try { await s.logout(); } catch {} try { s.end(undefined); } catch {} }
     for (let i = 0; i < 20 && this.connecting; i++) await sleep(300);
     fs.rmSync(this.authDir, { recursive: true, force: true });
-    Object.assign(this, { connection: 'Desconectado', qr: '', pairingCode: '', registered: false, needsRelink: false, lastError: '', groupList: [], retries: 0, stopped: false });
+    Object.assign(this, { connection: 'Desconectado', qr: '', pairingCode: '', registered: false, paired: false, pairing: false, pairError: '', pairUntil: 0, needsRelink: false, lastError: '', groupList: [], retries: 0, stopped: false });
     Object.assign(this.config, { phone: '', linkedAt: 0, downSince: 0, downNotified: 0 }); this.save();
     if (this.broadcast.status === 'running') { this.broadcast.status = 'paused'; this.saveBroadcast(); this.log('El envío a contactos quedó en pausa. Reanúdalo cuando el número esté listo.'); }
     this.log('Sesión borrada. Escanea el QR nuevo o usa el código de vinculación.');
@@ -751,9 +789,27 @@ class Session {
     this.connect();
   }
 
-  async refreshGroups() {
-    try { if (this.sock) this.groupList = Object.values(await this.sock.groupFetchAllParticipating()); }
-    catch (e) { this.log('No se pudieron cargar grupos: ' + e.message); }
+  // WhatsApp limita cuántas veces se pide la lista: se juntan los avisos, se espera entre consultas y se
+  // conserva la última lista buena (también al reiniciar).
+  refreshGroups(wait = 0) {
+    if (this.groupTimer) return;
+    const left = Math.max(wait, (this.groupNext || 0) - Date.now());
+    this.groupTimer = setTimeout(async () => {
+      this.groupTimer = null;
+      if (!this.isConnected) return;
+      try {
+        this.groupList = Object.values(await this.sock.groupFetchAllParticipating());
+        this.groupNext = Date.now() + 60000; this.groupFails = 0;
+        this.saveList('grupos.json', this.groupList.map(g => ({ id: g.id, subject: g.subject, participants: g.participants })));
+      } catch (e) {
+        this.groupFails = (this.groupFails || 0) + 1;
+        const min = Math.min(60, 5 * 2 ** (this.groupFails - 1));
+        this.groupNext = Date.now() + min * 60000;
+        this.log(`WhatsApp no dio la lista de grupos (${e.message}). Se reintenta en ${min} min${this.groupList.length ? '; mientras, se usa la última guardada' : ''}.`);
+        this.refreshGroups();
+      }
+    }, left);
+    this.groupTimer.unref?.();
   }
 
   // Muestra "escribiendo..." (o "grabando audio...") un ratito antes de responder, para que se vea natural.
@@ -1131,7 +1187,7 @@ class Session {
       const ai = await askAI(text, { context: this.aiContext(), history: this.chatHistory(flKey) });
       if (ai) { reply = ai; fromAi = true; this.bump('ai'); this.greeted.set(jid, now); this.log('🤖 Respuesta de IA para ' + jid.split('@')[0] + '.'); }
       else if (this.usesBrain) {                             // Groq no contestó: se le pregunta a Absolute IA
-        const b = await cerebro.ask(text, { context: this.aiContext(), history: this.chatHistory(flKey) });
+        const b = await cerebro.ask(text, { context: ia_RULE + '\n\n' + this.aiContext(), history: this.chatHistory(flKey) });
         if (b) { reply = b.text; fromAi = true; this.bump('ai'); this.greeted.set(jid, now); this.log('🧠 Respuesta de Absolute IA para ' + jid.split('@')[0] + '.'); }
       }
       if (fromAi && pend) { pend.sug = reply.slice(0, 2000); this.savePending(); }   // propuesta para que el dueño la apruebe

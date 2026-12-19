@@ -179,6 +179,8 @@ app.post('/logout', (req, res) => { users.clearSessionCookie(res); res.redirect(
 
 // Todo lo demás requiere sesión iniciada.
 app.use((req, res, next) => {
+  // La página que se adelanta al tocar vale unos segundos; nunca se comparte entre usuarios.
+  if (req.method === 'GET') res.setHeader('Cache-Control', req.headers['x-prefetch'] ? 'private, max-age=5' : 'private, no-cache');
   const user = users.userFromRequest(req);
   if (!user) return req.method === 'GET' ? res.redirect('/login') : res.status(401).send('Tu sesión expiró. <a href="/login">Entra de nuevo</a>.');
   req.user = user;
@@ -220,7 +222,7 @@ for (const id of fs.readdirSync(SESS_DIR)) {
 // Arranca las conexiones de una en una para no saturar al iniciar.
 // Los números en inventario (sin activar) no se conectan: todavía no tienen WhatsApp.
 const inStock = s => Boolean(s.config.activation && !s.config.activation.usedAt);
-(async () => { for (const s of sessions.values()) { if (inStock(s)) continue; s.connect(); await new Promise(r => setTimeout(r, 2500)); } })();
+(async () => { for (const s of sessions.values()) { if (inStock(s) || !(s.hasSession || s.config.linkedAt)) continue; s.connect(); await new Promise(r => setTimeout(r, 2500)); } })();
 
 // Puente de Telegram → WhatsApp: reenvía a los números que lo tengan activado.
 startTelegramBridge(async ({ text }) => {
@@ -306,7 +308,7 @@ const toInputDate = ms => ms ? new Date(ms - 5 * 3600 * 1000).toISOString().slic
 // Fecha "AAAA-MM-DD" → fin de ese día en hora de Cancún (UTC-5)
 const fromInputDate = v => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v || ''); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], 23, 59, 59) + 5 * 3600 * 1000 : 0; };
 // Números de 10 dígitos con espacios (998 123 4567); los de WhatsApp con lada, con +.
-const showPhone = v => /^\d{10}$/.test(String(v)) ? `${String(v).slice(0, 3)} ${String(v).slice(3, 6)} ${String(v).slice(6)}` : /^\d{11,15}$/.test(String(v)) ? '+' + v : String(v);
+const showPhone = v => /^\d{10}$/.test(String(v)) ? `${String(v).slice(0, 3)} ${String(v).slice(3, 6)} ${String(v).slice(6)}` : /^521?\d{10}$/.test(String(v)) ? showPhone(String(v).slice(-10)) : /^\d{11,15}$/.test(String(v)) ? '+' + v : String(v);
 // Cada cliente solo ve los números que el admin le asignó (config.owner). El admin ve todos.
 const canSee = (req, s) => req.isAdmin || (!!s.config.owner && s.config.owner === req.user.username);
 const visibleSessions = req => [...sessions.values()].filter(s => canSee(req, s));
@@ -351,7 +353,15 @@ const rentalBadge = s => badge(rentalState(s)), connBadge = s => badge(lineState
 
 
 const BRAND = 'Absolute Data Multi Bot';
-const page = (title, body, refresh = 0) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover,interactive-widget=resizes-visual">${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<meta name="theme-color" content="#000000"><title>${esc(title)}</title><style>${CSS}</style>${body}</html>`;
+// Respuesta inmediata al tocar: marca lo tocado, muestra avance y adelanta la carga de la siguiente pantalla.
+const TOUCH = `<script>(function(){var d=document,seen={};
+  function link(e){var a=e.target.closest&&e.target.closest('a[href]');return a&&a.origin===location.origin&&!a.target&&!a.hasAttribute('download')&&!/^\\/(ayuda|respaldo\\/)/.test(a.pathname)?a:null;}
+  d.addEventListener('touchstart',function(e){var a=link(e);if(!a||a.href===location.href)return;var t=Date.now();if(seen[a.href]&&t-seen[a.href]<4000)return;seen[a.href]=t;fetch(a.href,{headers:{'X-Prefetch':'1'},credentials:'same-origin'}).catch(function(){});},{passive:true});
+  d.addEventListener('click',function(e){if(!e.defaultPrevented&&link(e)&&link(e).href.split('#')[0]!==location.href.split('#')[0])d.documentElement.classList.add('go');});
+  d.addEventListener('submit',function(e){if(e.defaultPrevented||/respaldo/.test(e.target.action))return;var b=e.submitter||e.target.querySelector('button:not([type=button])');d.documentElement.classList.add('go');if(b){b.setAttribute('aria-busy','true');setTimeout(function(){b.disabled=true;},0);setTimeout(reset,40000);}});
+  function reset(){d.documentElement.classList.remove('go');d.querySelectorAll('[aria-busy]').forEach(function(b){b.disabled=false;b.removeAttribute('aria-busy');});}
+  addEventListener('pageshow',reset);})();</script>`;
+const page = (title, body, refresh = 0) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover,interactive-widget=resizes-visual">${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<meta name="theme-color" content="#000000"><title>${esc(title)}</title><style>${CSS}</style>${body}${TOUCH}</html>`;
 
 // ---- Panel principal ----
 app.get('/', (req, res) => {
@@ -366,6 +376,8 @@ app.get('/', (req, res) => {
     const [cls, text] = lineState(s), rent = rentalState(s), phone = s.config.phone ? showPhone(s.config.phone) : '';
     const sub = [users.phoneKey(phone) !== users.phoneKey(s.label) ? phone : '', s.config.client || (req.isAdmin && s.config.owner ? users.displayName(s.config.owner) : '')].filter(x => x && x !== s.label).join(', ');
     return `<a class="line" href="/s/${s.id}" data-q="${esc([s.label, s.config.phone, s.config.client, s.config.owner].join(' ').toLowerCase())}">${signal(cls)}<span class="tx"><b>${esc(s.label)}</b><small>${esc(sub || (req.isAdmin ? 'Sin cliente' : 'Toca para abrir'))}</small></span><span class="st"><span class="badge ${cls}">${esc(text)}</span><small${rent[0] === 'off' ? '' : ` class="badge ${rent[0]}"`}>${esc(rent[1])}</small></span>${chevron}</a>`; }).join('');
+  const mineable = req.isAdmin ? list.filter(s => s.isConnected && !s.config.owner && !s.usesGeneral).slice(0, 3) : [];
+  const withPend = list.filter(s => s.pending.length);
   const pend = list.reduce((n, s) => n + s.pending.length, 0);
   const lost = list.filter(s => lineState(s)[0] === 'bad').length;   // solo los que ya estaban vinculados y se cayeron
   const summary = list.length > 1 ? `<ul class="sum"><li class="${connected ? 'ok' : ''}"><b>${connected}</b>Conectados</li><li class="${lost ? 'bad' : ''}"><b>${lost}</b>Sin conexión</li><li class="${soon ? 'warn' : ''}"><b>${soon}</b>Por vencer</li><li class="${expired ? 'bad' : ''}"><b>${expired}</b>Vencidos</li></ul>` : '';
@@ -411,10 +423,18 @@ app.get('/', (req, res) => {
   res.send(page('Multi Bot', `${topBar(req)}
   <p class="brand">${BRAND}</p><div class="head"><h1>Números</h1><a class="btn" href="/?ver=agregar">Agregar</a></div>${fallenHtml}${summary}
   ${lineList || '<section><h2>Agrega tu primer número</h2><p>Conéctalo a tu WhatsApp o véndelo con código desde Inventario.</p></section>'}
-  <div class="tiles" style="margin-top:16px">${tileLink('/inventario', 'inventario', 'En inventario', stock ? stock + ' por vender' : 'Sin números por vender')}${pend ? `<div class="tile"><span class="ic">${icon('pendientes')}</span><span class="tx"><b>Preguntas sin contestar</b><small>Abre cada número para enseñarle</small></span><span class="count">${pend}</span></div>` : ''}</div>
-  ${adminSender() ? '' : '<p>Conecta un número tuyo (sin cliente asignado) para que salgan los avisos de renta, desconexión y solicitudes.</p>'}`));
+  <div class="tiles" style="margin-top:16px">${tileLink('/inventario', 'inventario', 'En inventario', stock ? stock + ' por vender' : 'Sin números por vender')}${pend ? `${tileLink(withPend.length === 1 ? `/s/${withPend[0].id}/conocimiento?ver=pendientes` : '/pendientes', 'pendientes', 'Preguntas sin contestar', 'Toca para enseñarle', pend)}` : ''}</div>
+  ${adminSender() ? '' : mineable.length ? `<section><h2>¿Cuál número es tuyo?</h2><p>Márcalo para que conteste con tus respuestas, use lo que aprende Absolute IA y te mande los avisos.</p>${mineable.map(s => `<form method="post" action="/s/${s.id}/mio"><button>${esc(s.label)} es mío</button></form>`).join('')}</section>` : '<p>Conecta un número tuyo (sin cliente asignado) para que salgan los avisos de renta, desconexión y solicitudes.</p>'}`));
 });
 
+app.get('/pendientes', (req, res) => {
+  const list = visibleSessions(req).filter(s => !inStock(s) && s.pending.length).sort((a, b) => b.pending.length - a.pending.length);
+  res.send(page('Preguntas sin contestar · Multi Bot', `${topBar(req)}
+  <a class="back" href="/">${backIcon}Todos los números</a>${title('pendientes', 'Preguntas sin contestar')}<p>Elige el número al que le vas a enseñar.</p>
+  ${list.length ? `<div class="tiles">${list.map(s => tileLink(`/s/${s.id}/conocimiento?ver=pendientes`, 'lineas', esc(s.label), '', s.pending.length)).join('')}</div>` : `<section><div class="empty">${icon('pendientes')}<p>No hay preguntas pendientes.</p></div></section>`}`));
+});
+// "Es mío": usa tus respuestas y lo que sabe Absolute IA, y sirve para mandarte avisos.
+app.post('/s/:id/mio', adminOnly, (req, res) => { const s = get(req, res); if (!s) return; if (!s.config.owner) { s.config.useGeneralKnowledge = 'si'; s.save(); s.log('Marcado como número tuyo: ya usa tus respuestas y lo de Absolute IA.'); } res.redirect('/'); });
 app.get('/mas', (req, res) => res.send(page('Más · Multi Bot', `${topBar(req)}
   <h1>Más</h1><p>Entraste como ${esc(req.isAdmin ? 'admin' : showPhone(users.displayName(req.user.username)))}</p>
   ${req.isAdmin ? `<h2 class="mt">Negocio</h2><div class="tiles">${tileLink('/pagos', 'pagos', 'Pagos', pagos.link() ? 'Botón Pagar activo' : 'Falta tu enlace de cobro')}${tileLink('/usuarios', 'grupos', 'Usuarios', users.userCount() + ' con acceso')}</div>
@@ -462,7 +482,7 @@ app.get('/s/:id', (req, res) => {
     : s.needsRelink
       ? `<p>Estado: <b>${esc(s.connection)}</b>${s.lastError ? ` · <small>${esc(s.lastError)}</small>` : ''}</p><p><small>Usa el botón de abajo para vincular de nuevo.</small></p>`
       : `${s.pairingCode
-          ? `<p>Tu código de vinculación:</p>
+          ? `<p>Tu código de vinculación. Úsalo antes de las <b>${new Date(s.pairUntil || Date.now()).toLocaleTimeString('es-MX', { timeZone: 'America/Cancun', hour: 'numeric', minute: '2-digit' })}</b>:</p>
              <p style="font-size:34px;font-weight:800;letter-spacing:.18em;color:var(--gold-light);margin:6px 0 10px">${esc(s.pairingCode)}</p>
              <ol style="color:var(--muted);padding-left:20px;margin:0 0 12px">
                <li>Abre <b>WhatsApp</b> en el número que vas a vincular.</li>
@@ -471,7 +491,7 @@ app.get('/s/:id', (req, res) => {
              </ol>
              <p><small>Esta página se actualiza sola cuando quede conectado.</small></p>
              <details><summary style="cursor:pointer;color:var(--gold-light)">Generar otro código</summary>${pairForm('Generar otro código')}</details>`
-          : `<p>Vincula tu WhatsApp con un código, sin escanear nada. Funciona aunque tengas este panel en el mismo celular.</p>
+          : `${s.pairError ? `<p class="note">${esc(s.pairError)}</p>` : ''}<p>Vincula tu WhatsApp con un código, sin escanear nada. Funciona aunque tengas este panel en el mismo celular.</p>
              ${pairForm('Obtener código de vinculación')}`}
          <hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
          ${modoQr && s.qr
@@ -763,14 +783,36 @@ app.get('/s/:id', (req, res) => {
   ${menu.map(([t, keys]) => `<h2 class="mt">${t}</h2><nav class="tiles" aria-label="${t}">${keys.map(tile).join('')}</nav>`).join('')}`));
 });
 
-app.post('/s/:id/connect', (req, res) => { const s = get(req, res); if (!s) return; if (inStock(s)) return res.redirect('/s/' + s.id); s.stopped = false; s.retries = 0; s.connect(); setTimeout(() => res.redirect('/s/' + s.id + '?ver=conexion' + (req.body.modo === 'qr' ? '&modo=qr' : '')), 2500); });
+app.post('/s/:id/connect', (req, res) => { const s = get(req, res); if (!s) return; if (inStock(s)) return res.redirect('/s/' + s.id); s.pairError = ''; if (!s.paired && !s.needsRelink && (s.pairing || !s.sock)) s.freshConnect(false).catch(e => s.log('Error al iniciar: ' + e.message)); else { s.stopped = false; s.retries = 0; s.connect(); } setTimeout(() => res.redirect('/s/' + s.id + '?ver=conexion' + (req.body.modo === 'qr' ? '&modo=qr' : '')), 2500); });
+// En México hay cuentas registradas como 52 y otras como 521. El código solo sirve con la forma exacta,
+// así que se le pregunta a WhatsApp desde un número tuyo ya conectado; si no hay, cada intento prueba una.
+async function waNumber(phone, s) {
+  if (!/^521?\d{10}$/.test(phone)) return { phone };
+  const last = phone.slice(-10), helper = [...sessions.values()].find(x => x !== s && x.isConnected && !x.config.owner);
+  if (helper) {
+    try {
+      const [r] = await helper.sock.onWhatsApp('52' + last);
+      if (r?.exists) { const n = digits(String(r.jid).split('@')[0].split(':')[0]); return { phone: /@s\.whatsapp\.net$/.test(r.jid) && n.slice(-10) === last ? n : '52' + last }; }
+      const [r2] = await helper.sock.onWhatsApp('521' + last);
+      if (!r2?.exists) return { missing: true };
+      return { phone: '521' + last };
+    } catch {}
+  }
+  const first = s.pairTry?.last !== last || Date.now() - s.pairTry.at > 15 * 60000;
+  const use = first ? '52' : s.pairTry.use === '52' ? '521' : '52';
+  s.pairTry = { last, use, at: Date.now() };
+  return { phone: use + last };
+}
 app.post('/s/:id/pairing', async (req, res) => {
   const s = get(req, res); if (!s) return;
   if (inStock(s)) return res.redirect('/s/' + s.id + '?ver=conexion');
-  const phone = digits(req.body.phone);
-  if (!/^\d{8,15}$/.test(phone)) { s.log('Número inválido para el código: usa de 8 a 15 dígitos con código de país.'); return res.redirect('/s/' + s.id + '?ver=conexion'); }
-  try { await s.requestPairingCode(phone); s.log('Código de vinculación generado.'); }
-  catch (e) { s.log('No se pudo generar el código: ' + e.message); }
+  let phone = digits(req.body.phone); if (phone.length === 10) phone = '52' + phone;
+  if (!/^\d{8,15}$/.test(phone)) { s.pairError = 'Ese número no parece válido. Usa 52 y los 10 dígitos.'; s.log('Número inválido para el código: usa de 8 a 15 dígitos con código de país.'); return res.redirect('/s/' + s.id + '?ver=conexion'); }
+  try {
+    const real = await waNumber(phone, s);
+    if (real.missing) throw new Error('Ese número no tiene WhatsApp activo. Actívalo primero en el teléfono y vuelve a intentar.');
+    await s.requestPairingCode(real.phone); s.log('Código de vinculación generado.');
+  } catch (e) { s.pairError = e.message; s.log('No se pudo generar el código: ' + e.message); }
   res.redirect('/s/' + s.id + '?ver=conexion');
 });
 app.post('/s/:id/reset', async (req, res) => { const s = get(req, res); if (!s) return; await s.resetSession(); setTimeout(() => res.redirect('/s/' + s.id + '?ver=conexion'), 2000); });

@@ -89,7 +89,12 @@ th:first-child,td:first-child{text-align:left}
 .mt{font-size:15px;color:var(--muted);font-weight:600;margin:26px 4px 8px}
 .tiles,.lines{background:var(--surface);border:1px solid var(--line);border-radius:18px;overflow:hidden}
 .tile,.line{display:flex;align-items:center;gap:14px;min-height:64px;padding:11px 14px 11px 16px;color:var(--text);text-decoration:none;position:relative}
-.tile:active,.line:active{background:var(--raised)}
+.tile:active,.line:active{background:var(--raised)}.bar a:active,.back:active,.tabs a:active{opacity:.55}
+a,button,label,summary,input,select{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+html.go::before{content:"";position:fixed;z-index:9;top:env(safe-area-inset-top);left:0;height:3px;width:100%;background:var(--sky);transform-origin:left;animation:go 6s cubic-bezier(.1,.8,.2,1) forwards}
+@keyframes go{from{transform:scaleX(.08)}to{transform:scaleX(.95)}}
+[aria-busy]::after{content:"";width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(1turn)}}
 .tile+.tile::before,.line+.line::before{content:"";position:absolute;top:0;left:60px;right:0;border-top:1px solid var(--line)}
 .ic{flex:none;width:30px;height:30px;display:grid;place-items:center;color:var(--sky)}
 .ic svg{width:27px;height:27px}.ic svg rect,.ic svg circle,.empty svg rect{fill:currentColor;fill-opacity:.18}

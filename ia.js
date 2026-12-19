@@ -10,6 +10,10 @@ const DEFAULT_PROMPT = process.env.IA_PROMPT ||
   '(precios, dirección, horarios, teléfonos): si no los sabes, di que con gusto los ' +
   'confirmas y sugiere dejar su pregunta. Para temas generales sí responde directo.';
 
+// Va siempre, aunque se cambie IA_PROMPT: la IA no puede comprometer al negocio con datos inventados.
+const RULE = 'REGLA OBLIGATORIA: plazos, precios, promociones, garantías, horarios, direcciones y disponibilidad solo se dicen si vienen en la información del negocio. ' +
+  'Si no vienen, NO des números ni rangos aproximados: di que depende de cada caso y ofrece que alguien lo confirme o agendar una cita. Si en la información hay un dato que responde, úsalo tal cual.';
+
 function provider() {
   const { GROQ_API_KEY, OPENAI_API_KEY, OPENAI_MODEL, IA_MODEL, IA_AUDIO_MODEL } = process.env;
   if (GROQ_API_KEY) return { name: 'Groq', key: GROQ_API_KEY.trim(), base: 'https://api.groq.com/openai/v1', model: IA_MODEL || 'openai/gpt-oss-120b', audio: IA_AUDIO_MODEL || 'whisper-large-v3-turbo' };
@@ -37,7 +41,7 @@ async function call(p, url, options, what) {
 async function askAI(userText, { context = '', history = [], system: fixed = '' } = {}) {
   const p = provider();
   if (!p || !userText) return null;
-  const system = fixed ? fixed : context ? (DEFAULT_PROMPT + '\n\nInformación del negocio (única fuente para sus datos):\n' + context) : DEFAULT_PROMPT;
+  const system = fixed ? fixed : context ? (DEFAULT_PROMPT + '\n\n' + RULE + '\n\nInformación del negocio (única fuente para sus datos):\n' + context) : DEFAULT_PROMPT + '\n\n' + RULE;
   const body = {
     model: p.model, temperature: 0.4,
     messages: [{ role: 'system', content: system }, ...history, { role: 'user', content: String(userText).slice(0, 1500) }]
@@ -65,4 +69,4 @@ async function transcribe(buffer, mimetype = 'audio/ogg') {
   return /[\p{L}\p{N}]{2}/u.test(text) && !GHOST.test(text) ? text.slice(0, 1500) : null;
 }
 
-module.exports = { askAI, transcribe, ready };
+module.exports = { RULE, askAI, transcribe, ready };
