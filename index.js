@@ -526,8 +526,8 @@ app.get('/s/:id', (req, res) => {
     <label class="chk"><input type="checkbox" name="autoReplyEnabled" ${c.autoReplyEnabled ? 'checked' : ''}> Activar respuestas automáticas</label>
     <label>Mensaje de bienvenida (la primera vez que escriben)</label>
     <textarea name="autoReplyWelcome" rows="3">${esc(c.autoReplyWelcome)}</textarea>
-    <label>Mensaje para el DUEÑO (cuando escribe un número de "admin": se presenta en vez de vender)</label>
-    <textarea name="ownerWelcome" rows="3">${esc(c.ownerWelcome || '')}</textarea>
+    ${A ? `<label>Mensaje para el DUEÑO (cuando escribe un número de "admin": se presenta en vez de vender)</label>
+    <textarea name="ownerWelcome" rows="3">${esc(c.ownerWelcome || '')}</textarea>` : ''}
     <label>Si no entiende el mensaje (ej. menú de opciones: 1 Precios, 2 Horarios, 3 Ubicación)</label>
     <textarea name="autoReplyFallback" rows="2">${esc(c.autoReplyFallback || '')}</textarea>
     <label>Respuesta cuando mandan una foto, audio o archivo</label>
@@ -634,7 +634,7 @@ app.get('/s/:id', (req, res) => {
     <label>Números protegidos (con código de país, separados por coma)</label><input name="adminNumbers" value="${esc(c.adminNumbers.join(', '))}">
     <label>Mensaje de expulsión (usa {nombre}, {numero}, {id}, {alias}, {motivo})</label>
     <textarea name="kickMessage" rows="6">${esc(c.kickMessage)}</textarea>
-    <label class="chk"><input type="checkbox" name="binCommandEnabled" ${c.binCommandEnabled ? 'checked' : ''}> Comando .bin activo (ej. “.bin 457173”: banco, marca, tipo y país)</label>
+    ${A ? `<label class="chk"><input type="checkbox" name="binCommandEnabled" ${c.binCommandEnabled ? 'checked' : ''}> Comando .bin activo (ej. “.bin 457173”: banco, marca, tipo y país)</label>` : ''}
     <button>Guardar</button></section></form>` },
     contactos: { name: 'Mensaje a contactos', info: () => bActive ? bStatus + ' ' + b.sent + ' de ' + b.total : bStatus, html: () => `<section><h2>Mensaje a contactos</h2>
     <p>Estado: <b>${bStatus}</b> · Enviados: ${b.sent} de ${b.total} · Pendientes: ${b.queue.length} · Sin WhatsApp: ${b.notOnWhatsApp} · Dados de baja: ${b.optedOut || 0} · Fallidos: ${b.failed} · Hoy: ${b.sentToday}/${c.broadcastDailyLimit}</p>
@@ -849,7 +849,7 @@ const SAVERS = {
     c.intervalMinutes = Math.max(1, Number(b.intervalMinutes) || 60);
     c.scheduledMessage = String(b.scheduledMessage || '').trim();
   },
-  moderacion(c, b) {
+  moderacion(c, b, isAdmin) {
     c.blockedWords = String(b.blockedWords || '').split(',').map(x => x.trim()).filter(Boolean);
     c.blockLinks = b.blockLinks === 'on';
     c.maxMessagesPerWindow = Math.max(2, Number(b.maxMessagesPerWindow) || 6);
@@ -857,12 +857,12 @@ const SAVERS = {
     c.warningsBeforeKick = Math.max(0, Number(b.warningsBeforeKick) || 0);
     c.adminNumbers = String(b.adminNumbers || '').split(',').map(x => digits(x)).filter(Boolean);
     c.kickMessage = String(b.kickMessage || '');
-    c.binCommandEnabled = b.binCommandEnabled === 'on';
+    if (isAdmin) c.binCommandEnabled = b.binCommandEnabled === 'on';
   },
   respuestas(c, b, isAdmin) {
     c.autoReplyEnabled = b.autoReplyEnabled === 'on';
     c.autoReplyWelcome = String(b.autoReplyWelcome || '');
-    c.ownerWelcome = String(b.ownerWelcome || '');
+    if (b.ownerWelcome !== undefined) c.ownerWelcome = String(b.ownerWelcome);
     c.autoReplyFallback = String(b.autoReplyFallback || '');
     c.autoReplyMedia = String(b.autoReplyMedia || '');
     c.autoReplyCooldownMin = Math.max(0, Number(b.autoReplyCooldownMin) || 0);
@@ -1059,11 +1059,13 @@ app.get('/s/:id/configurar', (req, res) => {
     : `<input id="q-${k}" name="${k}" maxlength="400" value="${esc(p[k] || '')}" placeholder="${esc(ex)}"${k === 'negocio' ? ' required' : ''}>`);
   const options = (list, sel) => list.map(([v, t]) => `<option value="${v}" ${sel === v ? 'selected' : ''}>${esc(t)}</option>`).join('');
   const samples = s.config.profile ? ['¿Qué venden?', '¿Cuánto cuesta?', '¿A qué hora abren?', '¿Dónde están?', '¿Cómo puedo pagar?', 'Quiero hablar con una persona']
-    .map(q => { const r = s.testQuestion(q); return `👤 ${q}\n🤖 ${r ? r.reply : s.config.autoReplyFallback || s.config.autoReplyWelcome}`; }).join('\n\n') : '';
+    .map(q => { const r = s.testQuestion(q); return `👤 ${q}\n🤖 ${r ? r.reply : ia.ready() ? '(Lo contesta la IA con los datos que pusiste)' : s.config.autoReplyFallback || s.config.autoReplyWelcome}`; }).join('\n\n') : '';
   res.send(page('Configura tu bot · ' + s.label, `${topBar(req)}
   <a class="back" href="/s/${s.id}">${backIcon}Menú de ${esc(s.label)}</a>
   <h1>Configura tu bot</h1><p>Contesta lo que aplique; lo demás déjalo vacío. Puedes volver y cambiarlo cuando quieras.</p>
-  ${req.query.listo ? '<p role="status">✅ Guardado. Tu bot ya contesta con esta información.</p>' : ''}
+  ${req.query.listo ? `<p role="status">✅ Guardado.${s.isConnected ? ' Tu bot ya contesta con esta información.' : ''}</p>` : ''}
+  ${req.query.listo && p.cita && !s.config.bookingEnabled ? `<p class="note">Tu bot ya explica cómo hacer un pedido o una cita, pero todavía no los anota. <a href="/s/${s.id}?ver=agenda">Activa Citas y pedidos</a> para que pida los datos y te los deje guardados.</p>` : ''}
+  ${req.query.listo && !s.isConnected ? `<p class="note">Falta vincular tu WhatsApp para que empiece a contestar. <a href="/s/${s.id}?ver=conexion">Vincular ahora</a></p>` : ''}
   ${samples ? `<section><h2>Así contestaría</h2><div class="log">${esc(samples)}</div><p style="margin-top:12px"><a href="/s/${s.id}/conocimiento">Probar otra pregunta</a></p></section>` : ''}
   <form method="post" action="/s/${s.id}/configurar">
   <section><h2>1. Tu negocio</h2>${perfil.QUESTIONS.map(field).join('')}</section>
@@ -1192,8 +1194,8 @@ app.get('/s/:id/conocimiento', (req, res) => {
   if (q) {
     const r = s.testQuestion(q);
     test = r
-      ? `<p role="status">✅ Contestaría con la respuesta <b>${r.source === 'propia' ? 'propia' : 'del conocimiento general'}</b> “${esc(r.match)}”:</p><div class="log">${esc(r.reply)}</div>`
-      : `<p role="status">❓ No encontró respuesta en el conocimiento. ${s.config.autoReplyFallback ? 'Mandaría tu mensaje de “no entendí”' : 'Usaría la bienvenida o la IA, si está activada'}. Agrégala abajo.</p>`;
+      ? `<p role="status">✅ Contestaría con la respuesta <b>${r.source === 'propia' ? 'propia' : r.source === 'persona' ? 'de pasar a una persona' : s.usesGeneral ? 'general o compartida' : 'del catálogo'}</b> “${esc(r.match)}”:</p><div class="log">${esc(r.reply)}</div>`
+      : `<p role="status">❓ No hay una respuesta guardada para eso. ${ia.ready() ? 'La IA contestaría con los datos de tu negocio y te dejaría la pregunta en “Sin contestar”. Si quieres una respuesta fija, agrégala abajo.' : s.config.autoReplyFallback ? 'Mandaría tu mensaje de “no entendí”. Agrégala abajo.' : 'Mandaría la bienvenida. Agrégala abajo.'}</p>`;
   }
   const pendHtml = pend.map(p => `<div class="card">
       <h3>“${esc(p.q)}”</h3>
@@ -1253,7 +1255,7 @@ app.get('/s/:id/conocimiento', (req, res) => {
       <label>Respuesta</label><textarea name="reply" rows="4" placeholder="Nuestros planes empiezan en $150 al mes." required></textarea>
       <button>Agregar</button>
     </form>
-    <p><small>Trucos: separa con <b>||</b> varias versiones y el bot elige una al azar. Escribe <b>audio:archivo.ogg</b> o <b>video:archivo.mp4 | texto</b> para mandar un archivo del repo.</small></p>
+    <p><small>Trucos: separa con <b>||</b> varias versiones y el bot elige una al azar.${req.isAdmin ? ' Escribe <b>audio:archivo.ogg</b> o <b>video:archivo.mp4 | texto</b> para mandar un archivo del repo.' : ''}</small></p>
   </section>
 
   <section><h2>Respuestas propias (${rules.length})</h2>
@@ -1362,7 +1364,7 @@ app.post('/inventario', adminOnly, (req, res) => {
     s.save(); sessions.set(id, s); taken.add(p); added++;
     s.log('Agregado al inventario.');
   }
-  backToInv(res, `${added} número(s) agregados con su código.` + (dup.length ? ` Ya existían: ${dup.join(', ')}.` : '') + (bad.length ? ` No parecen números válidos: ${bad.slice(0, 5).join(', ')}.` : ''));
+  backToInv(res, `${added === 1 ? '1 número agregado' : added + ' números agregados'} con su código.` + (dup.length ? ` Ya existían: ${dup.join(', ')}.` : '') + (bad.length ? ` No parecen números válidos: ${bad.slice(0, 5).join(', ')}.` : ''));
 });
 const stockItem = (req, res) => { const s = sessions.get(req.params.id); if (!s || !inStock(s)) { backToInv(res, 'Ese número ya no está disponible.'); return null; } return s; };
 app.post('/inventario/:id/codigo', adminOnly, (req, res) => {

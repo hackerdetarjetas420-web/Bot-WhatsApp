@@ -123,6 +123,7 @@ html.go::before{content:"";position:fixed;z-index:9;top:env(safe-area-inset-top)
 .tabs a.on{background:var(--raised);color:var(--text)}
 
 /* Barra de navegación: abajo en el celular, al lado en pantallas grandes */
+html::after{content:"";position:fixed;z-index:8;top:0;left:0;right:0;height:env(safe-area-inset-top);background:var(--bg);pointer-events:none}
 .bar{position:fixed;z-index:5;left:0;right:0;bottom:0;display:flex;background:#0A0D13;border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
 .bar a{flex:1;min-height:var(--bar);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:var(--muted);font-size:12px;font-weight:600;text-decoration:none;position:relative}
 .bar svg{width:25px;height:25px}

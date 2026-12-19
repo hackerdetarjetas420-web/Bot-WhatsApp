@@ -150,11 +150,11 @@ const DEFAULTS = {
   groupJids: [], intervalMinutes: 60,
   scheduledMessage: '📢 Aviso del grupo: mantengamos el orden y respetemos las reglas.',
   enabled: true, blockedWords: [], blockLinks: true, maxMessagesPerWindow: 6, windowSeconds: 10,
-  warningsBeforeKick: 1, adminNumbers: [], profileStatus: '', binCommandEnabled: true,
+  warningsBeforeKick: 1, adminNumbers: [], profileStatus: '', binCommandEnabled: false,
   kickMessage: '🚨 EXPULSIÓN AUTOMÁTICA\n═══════════════════\n\n👤 Usuario: {nombre}\n┝ Alias: {alias}\n┕ ID: {id}\n\n🛡️ Expulsado por: {motivo}',
   telegramBridgeEnabled: false, telegramGroupJid: '',
   autoReplyEnabled: false, autoReplyGroups: false, autoReplyCooldownMin: 360,
-  autoReplyGroupHint: '👋 ¡Aquí ando! Pregúntame por precios, funciones o algo de ciberseguridad 🙌',
+  autoReplyGroupHint: '👋 ¡Aquí ando! ¿En qué te ayudo?',
   autoReplyWelcome: '👋 ¡Hola! Gracias por escribir. En un momento te atendemos. Cuéntanos en qué podemos ayudarte.',
   autoReplyMedia: '📎 ¡Gracias por tu {tipo}! Para atenderte mejor, ¿me lo escribes en un mensajito? Así te respondo volando 🙌',
   autoReplyRules: [],
@@ -232,6 +232,11 @@ class Session {
     this.bcFile = path.join(dir, 'broadcast.json');
     this.msgFile = path.join(dir, 'mensajes.json');
     this.config = { ...DEFAULTS, ...readJson(this.cfgFile, {}) };
+    // Números de clientes que nacieron con valores del dueño del panel: se limpian una sola vez.
+    if (this.config.owner && !this.config.clientDefaults) {
+      this.config.clientDefaults = true; this.config.binCommandEnabled = false;
+      if (/algo de ciberseguridad/.test(this.config.autoReplyGroupHint || '')) this.config.autoReplyGroupHint = DEFAULTS.autoReplyGroupHint;
+    }
     this.broadcast = { ...emptyBroadcast(), ...readJson(this.bcFile, {}) };
     this.msgLog = (() => { const v = readJson(this.msgFile, []); return Array.isArray(v) ? v : []; })();
     this.sock = null; this.connection = 'Desconectado'; this.qr = ''; this.pairingCode = '';
@@ -314,9 +319,12 @@ class Session {
     return { added, skipped };
   }
   // ¿Qué contestaría el bot a esta pregunta? (solo conocimiento: propio + general)
+  // El contacto que puso en el cuestionario también se le da al cliente.
+  get handoffText() { const t = this.config.handoffMessage || DEFAULTS.handoffMessage, who = String(this.config.profile?.contacto || '').trim(); return who && !t.includes(who) ? t + '\n👤 Te atiende: ' + who : t; }
   testQuestion(text) {
     const own = this.config.autoReplyRules || [];
-    const rule = findRule([...own, ...this.knowledge()], text, []);
+    if (this.config.handoffEnabled && HUMAN_RE.test(norm(text).replace(/[^a-z0-9 ]+/g, ' ').trim())) return { match: 'hablar con una persona', reply: this.handoffText, source: 'persona' };
+    const rule = findRule(this.allRules(), text, []);
     if (!rule) return null;
     return { match: rule.match, reply: rule.reply, source: own.includes(rule) ? 'propia' : 'general' };
   }
@@ -454,7 +462,7 @@ class Session {
   handleFlow(m, text, flKey) {
     const c = this.config, jid = m.key.remoteJid, phone = this.phoneOf(m), who = phone ? '+' + phone : 'un cliente';
     const toHuman = why => ({
-      text: c.handoffMessage || DEFAULTS.handoffMessage,
+      text: this.handoffText,
       after: () => { this.pauseChat(m, why); return this.notifyOwner(`🙋 ${who} ${why}.\nDijo: “${text.slice(0, 300)}”\n\nContéstale desde tu WhatsApp. ${this.handoffWait ? `Si no contestas en ${this.handoffWait} min, el bot lo sigue atendiendo; si contestas, se calla ${c.handoffHours || 3} h.` : `El bot no responde en ese chat por ${c.handoffHours || 3} h.`}`); }
     });
     if (c.handoffEnabled && HUMAN_RE.test(norm(text).replace(/[^a-z0-9 ]+/g, ' ').trim())) return toHuman('quiere hablar con una persona');

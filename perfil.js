@@ -52,9 +52,9 @@ function rulesFrom(p) {
   }
   const list = p.servicios.split('\n').map(l => l.trim()).filter(Boolean).map(l => '• ' + l.replace(/\s*=\s*/, ': ')).join('\n');
   add('servicios, que ofrecen, que venden, que hacen, menu, catalogo, productos, precio, cuanto cuesta', list && `Esto es lo que manejamos:\n${list}`);
-  add('horario, a que hora, cuando abren, cuando atienden', p.horario && `🕒 ${p.horario}`);
+  add('horario, a que hora, cuando abren, cuando atienden, que dias abren, abren hoy, abren los, estan abiertos, cierran', p.horario && `🕒 ${p.horario}`);
   add('ubicacion, direccion, donde estan, como llegar', p.ubicacion && `📍 ${p.ubicacion}`);
-  add('pago, formas de pago, tarjeta, transferencia, efectivo', p.pago && `💳 ${p.pago}`);
+  add('pago, formas de pago, metodos de pago, como pagar, como puedo pagar, como pago, puedo pagar, se puede pagar, tarjeta, transferencia, efectivo', p.pago && `💳 ${p.pago}`);
   add('cita, agendar, reservar, pedido, hacer un pedido, quiero pedir, ordenar', p.cita);
   add('hablar con una persona, hablar con alguien, asesor, humano, encargado, telefono, contacto', p.contacto && `👤 Te atiende: ${p.contacto}`);
   add('pagina web, sitio web, redes sociales, instagram, facebook', p.enlace && `🌐 ${p.enlace}`);
