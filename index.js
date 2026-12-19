@@ -67,9 +67,9 @@ const loginPage = (step = 'numero', { msg = '', phone = '' } = {}) => {
       <button>Activar y entrar</button></form>`
   };
   return page('Entrar · Multi Bot', `<div class="auth">
-  ${signal('ok', 'mark')}
+  <div class="top">${signal('ok', 'mark')}
   <h1>${BRAND}</h1>
-  <p class="tag">${step === 'activar' ? 'Activa tu número' : step === 'clave' ? 'Bienvenido de nuevo' : 'Entra con tu número'}</p>
+  <p class="tag">${step === 'activar' ? 'Activa tu número' : step === 'clave' ? 'Bienvenido de nuevo' : 'Entra con tu número'}</p></div>
   <section>
     ${msg ? `<p role="status">${esc(msg)}</p>` : ''}
     ${forms[step] || forms.numero}
@@ -77,10 +77,16 @@ const loginPage = (step = 'numero', { msg = '', phone = '' } = {}) => {
   <p class="foot">¿Aún no tienes número? Pídeselo a tu proveedor.</p>
   </div>
   <script>(function(){var a=document.querySelector('.auth');if(a)a.style.minHeight=Math.max(0,window.innerHeight-120)+'px';
-    // Acceso del admin: 5 toques al título cambian el campo "Número" al teclado de letras.
-    var h=document.querySelector('.auth h1'),f=document.querySelector('input[name=phone]'),n=0,t=0;
-    if(h&&f&&f.type!=='hidden'){h.style.cursor='default';h.style.userSelect='none';h.addEventListener('click',function(){var now=Date.now();n=(now-t<1500)?n+1:1;t=now;
-      if(n>=5){n=0;f.setAttribute('inputmode','text');f.setAttribute('autocomplete','off');f.placeholder='usuario';f.value='';f.blur();setTimeout(function(){f.focus();},50);}});}
+    // Acceso del admin: 5 toques en el logo o el título. Se cuentan con touchend porque Safari se come los clics
+    // rápidos (los toma como doble toque). También sirve entrar a /login?admin
+    var z=document.querySelector('.auth .top'),f=document.querySelector('input[name=phone]'),n=0,t=0,last=0;
+    if(!z||!f||f.type==='hidden')return;
+    function abrir(foco){var g=document.createElement('input');g.name='phone';g.type='text';g.required=true;g.placeholder='usuario';g.setAttribute('autocomplete','username');g.setAttribute('autocapitalize','none');g.setAttribute('autocorrect','off');g.spellcheck=false;
+      var l=f.previousElementSibling;if(l)l.textContent='Usuario';var tag=document.querySelector('.auth .tag');if(tag)tag.textContent='Acceso del administrador';f.parentNode.replaceChild(g,f);f=g;z=null;if(foco)g.focus();}
+    function toque(){if(!z)return;var now=Date.now();n=(now-t<2500)?n+1:1;t=now;if(n>=5)abrir(true);}
+    z.addEventListener('touchend',function(e){last=Date.now();if(e.cancelable)e.preventDefault();toque();},{passive:false});
+    z.addEventListener('click',function(){if(Date.now()-last>700)toque();});
+    if(/[?&]admin(=|&|$)/.test(location.search))abrir(true);
   })();</script>`);
 };
 

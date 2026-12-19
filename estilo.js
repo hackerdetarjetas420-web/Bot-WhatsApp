@@ -131,7 +131,7 @@ html.go::before{content:"";position:fixed;z-index:9;top:env(safe-area-inset-top)
 .bar .count{position:absolute;top:7px;left:calc(50% + 7px);min-width:19px;padding:0 5px;font-size:12px;line-height:19px}
 .auth{min-height:calc(100svh - 120px);display:flex;flex-direction:column;justify-content:center;max-width:420px;margin:0 auto}
 .auth .mark{width:58px;height:50px;margin:0 0 18px}
-.auth h1{margin:0}.auth .tag{color:var(--muted);margin:4px 0 0}
+.auth .top{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:manipulation}.auth h1{margin:0}.auth .tag{color:var(--muted);margin:4px 0 0}
 .auth section{margin:24px 0 0}.auth button{width:100%}
 .auth .foot{color:var(--muted);font-size:14px;text-align:center;margin-top:22px}
 @media(max-width:600px){form>button,form>section>button,section form>button{width:100%}.row form,.row>a{flex:1}.row>a>button{width:100%}.inline>button,form.row>button{width:auto}}
