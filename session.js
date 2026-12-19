@@ -160,7 +160,8 @@ const DEFAULTS = {
   autoReplyRules: [],
   autoReplyFallback: '',
   knowledgeFile: '', useGeneralKnowledge: 'auto', aiPrompt: '', profile: null,
-  notifyNumber: '', handoffEnabled: true, handoffOnReply: true, handoffHours: 3,
+  notifyNumber: '', handoffEnabled: true, handoffOnReply: true, handoffHours: 3, handoffWaitMin: 15,
+  handoffBackMessage: '🙏 Perdón por la espera, por ahora no han podido contestarte. Tu mensaje ya les quedó. Mientras tanto, ¿te ayudo con algo más?',
   handoffMessage: '🙌 Claro, te paso con una persona. En un momento te contestan por aquí.',
   audioEnabled: true, audioPerDay: 30,
   bookingEnabled: false, bookingMode: 'ambos', schedules: [], weeklyEnabled: true,
@@ -367,33 +368,52 @@ class Session {
   // Todas las formas en que WhatsApp puede identificar este chat (teléfono e ID interno).
   chatKeys(m) { return [...new Set([m.key.remoteJid, m.key.senderPn, m.key.senderLid, m.key.remoteJidAlt, m.key.recipientPn, m.key.recipientLid].map(contactKey).filter(Boolean))]; }
   isPaused(m) { return this.chatKeys(m).some(k => (this.pausedChats.get(k)?.until || 0) > Date.now()); }
-  pauseChat(m, why) {
+  get handoffWait() { const n = Number(this.config.handoffWaitMin ?? 15); return Number.isFinite(n) ? Math.min(180, Math.max(0, n)) : 15; }
+  // back = hora en que el bot regresa si el dueño no ha contestado (0 = ya contestó o no aplica).
+  pauseChat(m, why, owner = false) {
+    const wait = this.handoffWait;
     const hours = Math.min(72, Math.max(0.25, Number(this.config.handoffHours) || 3)), now = Date.now();
     for (const [k, v] of this.pausedChats) if (v.until <= now) this.pausedChats.delete(k);
     const keys = this.chatKeys(m), who = this.phoneOf(m);
     const before = keys.map(k => this.pausedChats.get(k)).find(Boolean);
     const group = before?.group || newId();
-    for (const key of keys) this.pausedChats.set(key, { key, group, until: now + hours * 3600000, why: before?.why || why, who: before?.who || who, jid: m.key.remoteJid });
+    for (const key of keys) this.pausedChats.set(key, { key, group, until: now + hours * 3600000, why: before?.why || why, who: before?.who || who, jid: m.key.remoteJid, at: before?.at || now, back: owner ? 0 : before ? before.back || 0 : wait ? now + wait * 60000 : 0 });
     this.flows.delete(m.key.remoteJid);
     this.saveList('pausas.json', [...this.pausedChats.values()]);
     if (!before) { this.bump('human'); this.log('Chat ' + who + ' en manos de una persona (' + why + ').'); }
   }
   resumeChat(test) { let n = 0; for (const [k, v] of this.pausedChats) if (test(v)) { this.pausedChats.delete(k); n++; } if (n) { this.saveList('pausas.json', [...this.pausedChats.values()]); this.log('El bot volvió a contestar en un chat.'); } return n; }
+  // El cliente pidió una persona y nadie le contestó a tiempo: el bot se disculpa y vuelve a ayudar.
+  async tickHandoffs() {
+    if (!this.isConnected || !this.rentalOk || !this.config.autoReplyEnabled || this.returning) return;
+    this.returning = true;
+    try {
+      for (const v of this.pausedList().filter(x => x.back && x.back <= Date.now())) {
+        const alive = () => [...this.pausedChats.values()].some(x => x.group === v.group && x.back);
+        if (!alive()) continue;                                                  // el dueño contestó mientras tanto
+        const text = this.config.handoffBackMessage || DEFAULTS.handoffBackMessage;
+        try { await this.sock.sendMessage(v.jid, { text }); } catch (e) { this.log('No se pudo avisar que el bot regresó: ' + e.message); continue; }
+        if (alive()) { this.resumeChat(x => x.group === v.group); this.log('Nadie le contestó a ' + (v.who || 'un cliente') + ': el bot lo sigue atendiendo.'); }
+      }
+    } finally { this.returning = false; }
+  }
   pausedList() { const seen = new Map(); for (const v of this.pausedChats.values()) if (v.until > Date.now() && !seen.has(v.group)) seen.set(v.group, v); return [...seen.values()].sort((a, b) => b.until - a.until); }
   phoneOf(m) { const pn = [m.key.senderPn, m.key.remoteJidAlt, m.key.recipientPn, m.key.remoteJid].find(j => /@s\.whatsapp\.net$/.test(String(j || ''))); return pn ? digits(pn.split('@')[0].split(':')[0]) : ''; }
   // El dueño contestó desde su celular: el bot se calla en ese chat. Con ".bot" lo regresa.
   async handleOwnReply(m) {
     const jid = m.key.remoteJid;
-    if (!this.config.handoffOnReply || !this.config.autoReplyEnabled || !m.key.fromMe || !/@(s\.whatsapp\.net|lid)$/.test(jid || '')) return;
+    if (!this.config.autoReplyEnabled || !m.key.fromMe || !/@(s\.whatsapp\.net|lid)$/.test(jid || '')) return;
     const text = this.getText(m).trim();
     if (!text && !this.mediaKind(m)) return;                                   // reacciones, borrados, etc.
-    if (Date.now() - Number(m.messageTimestamp || 0) * 1000 > 10 * 60000) return; // mensajes viejos que llegan al reconectar
+    // Un cliente espera a una persona: cualquier respuesta tuya posterior cuenta, aunque llegue tarde por una reconexión.
+    const sentAt = Number(m.messageTimestamp || 0) * 1000, waiting = this.chatKeys(m).map(k => this.pausedChats.get(k)).find(v => v?.back && sentAt >= v.at - 1000);
+    if (!waiting && (!this.config.handoffOnReply || Date.now() - sentAt > 10 * 60000)) return; // mensajes viejos que llegan al reconectar
     await sleep(1500);
     if (this.sentIds.has(m.key.id)) return;                                    // lo mandó el propio bot
     const me = [this.config.phone, this.sock?.user?.id, this.sock?.user?.lid].map(contactKey);
     if (this.chatKeys(m).some(k => me.includes(k))) return;                     // su chat consigo mismo
     if (/^\.bot$/i.test(text)) { const keys = this.chatKeys(m); this.resumeChat(v => keys.includes(v.key)); return; }
-    this.pauseChat(m, 'contestó el dueño');
+    this.pauseChat(m, 'contestó el dueño', true);
   }
   // Aviso al dueño de ESTE número (citas, pedidos, clientes que piden una persona).
   get ownerPhone() { const n = digits(this.config.notifyNumber); const p = n.length === 10 ? '52' + n : n; return p && p.slice(-10) !== digits(this.config.phone).slice(-10) ? p : ''; }
@@ -434,7 +454,7 @@ class Session {
     const c = this.config, jid = m.key.remoteJid, phone = this.phoneOf(m), who = phone ? '+' + phone : 'un cliente';
     const toHuman = why => ({
       text: c.handoffMessage || DEFAULTS.handoffMessage,
-      after: () => { this.pauseChat(m, why); return this.notifyOwner(`🙋 ${who} ${why}.\nDijo: “${text.slice(0, 300)}”\n\nContéstale desde tu WhatsApp. El bot no responde en ese chat por ${c.handoffHours || 3} h.`); }
+      after: () => { this.pauseChat(m, why); return this.notifyOwner(`🙋 ${who} ${why}.\nDijo: “${text.slice(0, 300)}”\n\nContéstale desde tu WhatsApp. ${this.handoffWait ? `Si no contestas en ${this.handoffWait} min, el bot lo sigue atendiendo; si contestas, se calla ${c.handoffHours || 3} h.` : `El bot no responde en ese chat por ${c.handoffHours || 3} h.`}`); }
     });
     if (c.handoffEnabled && HUMAN_RE.test(norm(text).replace(/[^a-z0-9 ]+/g, ' ').trim())) return toHuman('quiere hablar con una persona');
     let f = this.flows.get(flKey);

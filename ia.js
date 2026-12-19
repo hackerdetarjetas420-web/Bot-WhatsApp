@@ -34,10 +34,10 @@ async function call(p, url, options, what) {
 }
 
 // context: datos del negocio · history: mensajes anteriores [{ role, content }]
-async function askAI(userText, { context = '', history = [] } = {}) {
+async function askAI(userText, { context = '', history = [], system: fixed = '' } = {}) {
   const p = provider();
   if (!p || !userText) return null;
-  const system = context ? (DEFAULT_PROMPT + '\n\nInformación del negocio (única fuente para sus datos):\n' + context) : DEFAULT_PROMPT;
+  const system = fixed ? fixed : context ? (DEFAULT_PROMPT + '\n\nInformación del negocio (única fuente para sus datos):\n' + context) : DEFAULT_PROMPT;
   const body = {
     model: p.model, temperature: 0.4,
     messages: [{ role: 'system', content: system }, ...history, { role: 'user', content: String(userText).slice(0, 1500) }]
