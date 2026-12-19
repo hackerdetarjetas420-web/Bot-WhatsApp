@@ -59,7 +59,7 @@ function tick() { if (ready() && Date.now() - data.at > SYNC_MS) sync().catch(()
 // Pregunta que nadie supo contestar. Devuelve el texto o null.
 async function ask(text, { context = '', history = [] } = {}) {
   const r = await call('POST', '/preguntar', {
-    pregunta: short(text, 1500), contexto: String(context).slice(0, 8000),
+    pregunta: short(text, 500), contexto: String(context).slice(0, 8000).trim(),
     historial: history.slice(-8).filter(h => h.content).map(h => ({ role: h.role, content: short(h.content, 500) || '.' }))
   }, 25000);
   return r && typeof r.respuesta === 'string' && r.respuesta.trim() ? { text: r.respuesta.trim().slice(0, 4000), saved: r.origen === 'conocimiento' } : null;
