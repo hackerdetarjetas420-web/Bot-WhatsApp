@@ -47,7 +47,7 @@ async function doSync() {
   const r = await call('GET', '/saber');
   if (!r || !Array.isArray(r.pares) || !Array.isArray(r.lecciones)) return false;
   data = {
-    pares: r.pares.filter(p => p && p.id && p.pregunta && p.respuesta).slice(0, 500).map(p => ({ id: String(p.id), pregunta: short(p.pregunta, 300), respuesta: short(p.respuesta, 2000) })),
+    pares: r.pares.filter(p => p && p.id && p.pregunta && p.respuesta).slice(0, 10000).map(p => ({ id: String(p.id), pregunta: short(p.pregunta, 300), respuesta: short(p.respuesta, 2000) })),
     lecciones: r.lecciones.map(x => short(x, 2000)).filter(Boolean).slice(0, 100), at: Date.now()
   };
   store();
