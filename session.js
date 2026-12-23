@@ -101,7 +101,7 @@ const DEFINITION = /^que (es|son|significa)\b/;
 function findRule(rules, text, ctx) {
   const low = norm(text);
   const qWords = tokens(text);
-  const useCtx = Array.isArray(ctx) && ctx.length && qWords.length > 0 && qWords.length <= 6;
+  const useCtx = !ASKS_MEANING.test(low) && Array.isArray(ctx) && ctx.length && qWords.length > 0 && qWords.length <= 6;   // "¿qué es X?" ya trae su tema
   const plain = low.replace(/[^a-z0-9ñ ]+/g, ' ').replace(/\s+/g, ' ').trim();
   const asks = ASKS_MEANING.test(plain), wants = !asks && WANTS.test(plain), skipDefs = !asks && (wants || qWords.length > 1);
   let best = null, bestScore = 0;
@@ -136,7 +136,7 @@ function findRule(rules, text, ctx) {
 }
 const topicWordsOf = rule => {
   for (const raw of String(rule.match || '').split(/[,|]/)) {
-    const w = tokens(raw).filter(x => x.length >= 5 && !GENERIC_WORDS.has(x));
+    const w = tokens(raw).filter(x => x.length >= 4 && !GENERIC_WORDS.has(x));
     if (w.length) return w;
   }
   return [];
