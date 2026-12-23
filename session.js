@@ -93,20 +93,31 @@ const wordMatch = (qw, tw) => {
 // Elige la mejor regla. Gana la que cubre más palabras del tema ("precio de una página" → precio+página,
 // no solo precio); en empate, la coincidencia exacta y luego la más larga. Si el mensaje es corto
 // ("¿y cuánto cuesta?"), usa el tema de la conversación (ctx) para completar lo que falta.
+// Cultura general (r.general, viene de Absolute IA): nunca le gana a una frase del negocio ("quiero una página")
+// y una definición ("¿Qué es una eSIM?") solo contesta si preguntan qué es, no a quien quiere comprar.
+const ASKS_MEANING = /\b(que|q|k) (es|son|significa|quiere decir)\b|\b(significado|definicion)\b/;
+const WANTS = /\b(quiero|quisiera|necesito|ocupo|busco|venden|vendes|tienen|tienes|manejan|hacen|haces|compro|comprar|contratar|cotizar|cotizacion|cuanto cuesta|precio)\b/;
+const DEFINITION = /^que (es|son|significa)\b/;
 function findRule(rules, text, ctx) {
   const low = norm(text);
   const qWords = tokens(text);
   const useCtx = Array.isArray(ctx) && ctx.length && qWords.length > 0 && qWords.length <= 6;
+  const plain = low.replace(/[^a-z0-9ñ ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const asks = ASKS_MEANING.test(plain), wants = !asks && WANTS.test(plain), skipDefs = !asks && (wants || qWords.length > 1);
   let best = null, bestScore = 0;
   for (const r of rules) {
     if (!r.match) continue;
+    if (r.general && skipDefs && DEFINITION.test(norm(r.match))) continue;
     for (const raw of String(r.match).split(/[,|]/)) {
       const term = norm(raw.trim());
       if (!term) continue;
       let score = 0;
       const tw = tokens(term);
       const topic = Math.max(1, new Set(tw.filter(w => !FILLER.has(w))).size) * 10000;
-      if (matchTerm(low, term)) score = topic + 2000 + term.length;          // coincidencia exacta
+      if (matchTerm(low, term)) {                                            // coincidencia exacta
+        score = topic + 2000 + term.length;
+        if (!r.general && wants && term.split(' ').length > 1 && topic >= 20000) score += 1000000;   // frase del negocio tal cual
+      }
       else {
         if (!tw.length) continue;
         let fromText = 0, fromCtx = 0, ok = true;
@@ -1192,10 +1203,10 @@ class Session {
     }
     if (!reply && isPrivate && kind && !text) reply = c.autoReplyMedia || null;  // 2) foto/audio: solo en privado
     if (!reply && isPrivate && text && !GREETING_RE.test(norm(text))) {  // 3) IA: pregunta que no está en el conocimiento (aunque sea la primera)
-      const ai = await askAI(text, { context: this.aiContext(), history: this.chatHistory(flKey) });
+      const ai = await askAI(text, { context: this.aiContext(text), history: this.chatHistory(flKey) });
       if (ai) { reply = ai; fromAi = true; this.bump('ai'); this.greeted.set(jid, now); this.log('🤖 Respuesta de IA para ' + jid.split('@')[0] + '.'); }
       else if (this.usesBrain) {                             // Groq no contestó: se le pregunta a Absolute IA
-        const b = await cerebro.ask(text, { context: ia_RULE + '\n\n' + this.aiContext(), history: this.chatHistory(flKey) });
+        const b = await cerebro.ask(text, { context: ia_RULE + '\n\n' + this.aiContext(text), history: this.chatHistory(flKey) });
         if (b) { reply = b.text; fromAi = true; this.bump('ai'); this.greeted.set(jid, now); this.log('🧠 Respuesta de Absolute IA para ' + jid.split('@')[0] + '.'); }
       }
       if (fromAi && pend) { pend.sug = reply.slice(0, 2000); this.savePending(); }   // propuesta para que el dueño la apruebe
@@ -1264,10 +1275,14 @@ class Session {
   }
   chatHistory(key) { const h = this.chats.get(key); return h && Date.now() - h.at < 30 * 60000 ? h.turns : []; }
   // Datos del negocio de ESTE número para que la IA conteste con ellos.
-  aiContext() {
-    const lines = [];
+  // De la cultura general solo van las pocas que tocan el tema: mandarla toda gasta el cupo de la IA en cada mensaje.
+  aiContext(text = '') {
+    const lines = [], words = tokens(text).filter(w => w.length >= 4 && !FILLER.has(w));
+    const related = this.usesBrain && words.length ? cerebro.rules()
+      .map(r => ({ r, n: words.filter(w => tokens(r.match).some(t => wordMatch(w, t))).length })).filter(x => x.n)
+      .sort((a, b) => b.n - a.n).slice(0, 8).map(x => x.r) : [];
     let size = 0;
-    for (const r of this.allRules()) {
+    for (const r of [...this.allRules().filter(x => !x.general), ...related]) {
       if (/^(audio|video):/i.test(r.reply)) continue;
       const l = '- ' + r.match + ': ' + r.reply.split('||')[0].trim();
       if ((size += l.length) > 8000) break;

@@ -35,6 +35,9 @@ quiero un bot, hacen bots, bot de whatsapp, bot de telegram, necesito un bot, bo
 # --- Servicio: apps / automatización ---
 quiero una app, hacen apps, desarrollan aplicaciones, necesito una app, automatizar, automatizacion= Desarrollamos apps y automatizaciones a la medida. Cuéntame tu idea y la aterrizamos. 🚀
 
+# --- eSIM (datos de "Venta de eSIM (chip)" en Absolute IA; si cambia el precio, cámbialo en los dos lados) ---
+venden esim, quiero una esim, quiero esim, necesito una esim, comprar esim, comprar chip, venden chip, precio esim, precio chip, cuanto cuesta la esim, cuanto cuesta una esim= Sí, vendemos eSIM (chip) a $80 MXN 📲 Se paga por transferencia. Incluye el número, el código QR para instalarla y el código de activación. Paga y mándanos tu comprobante para confirmarlo.
+
 # --- Agendar cita ---
 cita, agendar, reservar, apartar, quiero una cita, hacer una cita= Trabajamos solo con cita 📅 Dime qué día y hora te acomoda y lo coordinamos. También por correo: cybersecurity@absolutedata.vip
 

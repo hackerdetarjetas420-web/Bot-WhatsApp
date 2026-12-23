@@ -80,10 +80,13 @@ async function forget(id) {
   data.pares = data.pares.filter(p => p.id !== id); store();
   return true;
 }
-// Como reglas del bot. Una respuesta aprendida es texto: nunca dispara el envío de archivos.
+// Como reglas del bot (sin comas: separarían la pregunta en pedazos que contestan cosas que no son). Una respuesta aprendida es texto: nunca dispara el envío de archivos.
+const plain = t => t.replace(/[¿?¡!,|]+/g, ' ').replace(/\s+/g, ' ').trim();
+// "Me hackearon Facebook, ¿qué hago?" también se activa con solo contar el problema.
+const problem = q => /^(me|mi|se me|perd[ií])\s[^,]{8,},/i.test(q) ? ',' + plain(q.split(',')[0]) : '';
 function rules() {
   return rulesCache || (rulesCache = data.pares.filter(p => !/^(audio|video):/i.test(p.respuesta))
-    .map(p => ({ match: p.pregunta.replace(/[¿?¡!]+/g, ' ').replace(/\s+/g, ' ').trim(), reply: p.respuesta.replace(/\|\|/g, '|') })).filter(r => r.match));
+    .map(p => ({ general: true, match: plain(p.pregunta) + problem(p.pregunta), reply: p.respuesta.replace(/\|\|/g, '|') })).filter(r => r.match));
 }
 const status = () => !ready() ? 'Sin conectar' : lastError ? 'Con falla: ' + lastError : data.at ? 'Conectado' : 'Conectando';
 module.exports = { init, tick, sync, ask, learn, forget, rules, ready, status, lessons: () => data.lecciones, pairs: () => data.pares };
