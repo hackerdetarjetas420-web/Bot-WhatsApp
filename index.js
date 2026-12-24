@@ -7,7 +7,7 @@ const agenda = require('./agenda');
 const ia = require('./ia');
 const cerebro = require('./cerebro');
 const guia = require('./guia');
-const { CSS, DEFS, icon, chevron, backIcon, signal } = require('./estilo');
+const { CSS, DEFS, EMBLEM, icon, chevron, backIcon, signal } = require('./estilo');
 const respaldo = require('./respaldo');
 const { initBinCache } = require('./bin');
 const { startTelegramBridge } = require('./telegram');
@@ -69,7 +69,7 @@ const loginPage = (step = 'numero', { msg = '', phone = '' } = {}) => {
       <button>Activar y entrar</button></form>`
   };
   return page('Entrar · Multi Bot', `<div class="auth">
-  <div class="top">${signal('ok', 'mark')}
+  <div class="top">${EMBLEM}
   <h1>${BRAND}</h1>
   <p class="tag">${step === 'activar' ? 'Activa tu número' : step === 'clave' ? 'Bienvenido de nuevo' : 'Entra con tu número'}</p></div>
   <section>
@@ -444,7 +444,7 @@ app.get('/pendientes', (req, res) => {
 // "Es mío": usa tus respuestas y lo que sabe Absolute IA, y sirve para mandarte avisos.
 app.post('/s/:id/mio', adminOnly, (req, res) => { const s = get(req, res); if (!s) return; if (!s.config.owner) { s.config.useGeneralKnowledge = 'si'; s.save(); s.log('Marcado como número tuyo: ya usa tus respuestas y lo de Absolute IA.'); } res.redirect('/'); });
 app.get('/mas', (req, res) => res.send(page('Más · Multi Bot', `${topBar(req)}
-  <div class="me"><div><h1>Más</h1><span class="pill">${icon(req.isAdmin ? 'moderacion' : 'persona')}Entraste como ${esc(req.isAdmin ? 'admin' : showPhone(users.displayName(req.user.username)))}</span></div><span class="avatar" aria-hidden="true">${icon('persona')}${req.isAdmin ? `<i>${icon('corona')}</i>` : ''}</span></div>
+  <div class="me"><div><h1>Más</h1><span class="pill">${icon(req.isAdmin ? 'moderacion' : 'persona')}Entraste como ${esc(req.isAdmin ? 'admin' : showPhone(users.displayName(req.user.username)))}</span></div>${EMBLEM}</div>
   ${req.isAdmin ? `<h2 class="mt big">${icon('configurar')}Negocio</h2><div class="tiles">${tileLink('/pagos', 'pagos', 'Pagos', pagos.link() ? 'Botón Pagar activo' : 'Falta tu enlace de cobro')}${tileLink('/usuarios', 'grupos', 'Usuarios', users.userCount() + ' con acceso')}</div>
   <h2 class="mt big">${icon('ayuda')}Ayuda</h2><div class="tiles">${tileLink('/tutorial', 'tutorial', 'Tutorial', tutorial.info() ? 'Mira cómo se usa' : req.isAdmin ? 'Falta subir el video' : 'Muy pronto')}${tileLink('/sugerencias', 'sugerencias', 'Sugerencias', req.isAdmin ? 'Ideas para mejorar la app' : 'Dinos qué te gustaría', req.isAdmin ? solicitudes.ideas().filter(x => !x.done).length : 0)}${tileLink('/asistente', 'asistente', 'Asistente', 'Te enseña a usar la app')}</div>
   <h2 class="mt big">${icon('ajustes')}Sistema</h2><div class="tiles">${tileLink('/?ver=telegram', 'telegram', 'Telegram', tgUser.status())}${tileLink('/respaldo', 'respaldo', 'Respaldo', 'Descargar o restaurar tus datos')}${tileLink('/limpiar', 'eliminar', 'Borrar números sin vincular', unlinked().length + ' sin WhatsApp')}${tileLink('/cuenta', 'clave', 'Mi contraseña', 'Cambiar tu contraseña')}</div>`
