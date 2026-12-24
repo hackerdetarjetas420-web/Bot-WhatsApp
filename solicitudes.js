@@ -4,6 +4,8 @@ const path = require('path');
 const crypto = require('crypto');
 
 const TYPES = { conocimiento: 'Quiero que mi bot sepa algo más', respuesta: 'Quiero cambiar cómo contesta', falla: 'Algo no funciona', renta: 'Renta o pagos', otro: 'Otra cosa' };
+// Las sugerencias se guardan igual, pero tienen su propia pantalla.
+const IDEA = 'sugerencia';
 const MAX_OPEN = 10, MAX_TOTAL = 500;
 let file = null, data = { phone: '', items: [] };
 
@@ -16,11 +18,11 @@ function save() {
   fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
   fs.renameSync(tmp, file);
 }
-function create({ user, sessionId, label, type, text }) {
+function create({ user, sessionId, label, type, text, noLimit = false }) {
   const t = String(text || '').replace(/\r\n/g, '\n').trim().slice(0, 2000);
-  if (!t) return { error: 'Escribe qué necesitas.' };
-  if (data.items.filter(x => x.user === user && !x.done).length >= MAX_OPEN) return { error: 'Ya tienes varias solicitudes abiertas. En cuanto las contestemos puedes mandar más.' };
-  const item = { id: crypto.randomBytes(5).toString('hex'), at: Date.now(), user, sessionId, label, type: Object.hasOwn(TYPES, type) ? type : 'otro', text: t, reply: '', repliedAt: 0, done: false, seen: true };
+  if (!t) return { error: type === IDEA ? 'Escribe tu sugerencia.' : 'Escribe qué necesitas.' };
+  if (!noLimit && data.items.filter(x => x.user === user && !x.done).length >= MAX_OPEN) return { error: 'Ya tienes varias solicitudes abiertas. En cuanto las contestemos puedes mandar más.' };
+  const item = { id: crypto.randomBytes(5).toString('hex'), at: Date.now(), user, sessionId, label, type: type === IDEA || Object.hasOwn(TYPES, type) ? type : 'otro', text: t, reply: '', repliedAt: 0, done: false, seen: true };
   data.items.unshift(item);
   if (data.items.length > MAX_TOTAL) { const open = data.items.filter(x => !x.done), done = data.items.filter(x => x.done); data.items = [...open, ...done.slice(0, Math.max(0, MAX_TOTAL - open.length))]; }
   save();
@@ -34,10 +36,11 @@ function answer(id, reply) {
   it.done = true; save();
   return { ok: true };
 }
-const forUser = user => data.items.filter(x => x.user === user);
+const forUser = user => data.items.filter(x => x.user === user && x.type !== IDEA);
 const unseen = user => forUser(user).filter(x => !x.seen).length;
-function markSeen(user) { let ch = false; for (const x of forUser(user)) if (!x.seen) { x.seen = true; ch = true; } if (ch) save(); }
+function markSeen(user, idea = false) { let ch = false; for (const x of data.items.filter(x => x.user === user && (x.type === IDEA) === idea)) if (!x.seen) { x.seen = true; ch = true; } if (ch) save(); }
 module.exports = { TYPES, init, create, answer, forUser, unseen, markSeen,
-  all: () => [...data.items].sort((a, b) => a.done - b.done || b.at - a.at),
-  openCount: () => data.items.filter(x => !x.done).length,
+  all: () => data.items.filter(x => x.type !== IDEA).sort((a, b) => a.done - b.done || b.at - a.at),
+  ideas: () => data.items.filter(x => x.type === IDEA).sort((a, b) => a.done - b.done || b.at - a.at),
+  openCount: () => data.items.filter(x => !x.done && x.type !== IDEA).length,
   phone: () => data.phone, setPhone: p => { data.phone = p; save(); } };

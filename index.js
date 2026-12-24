@@ -7,7 +7,7 @@ const agenda = require('./agenda');
 const ia = require('./ia');
 const cerebro = require('./cerebro');
 const guia = require('./guia');
-const { CSS, icon, chevron, backIcon, signal } = require('./estilo');
+const { CSS, DEFS, icon, chevron, backIcon, signal } = require('./estilo');
 const respaldo = require('./respaldo');
 const { initBinCache } = require('./bin');
 const { startTelegramBridge } = require('./telegram');
@@ -16,6 +16,7 @@ const users = require('./users');
 const perfil = require('./perfil');
 const solicitudes = require('./solicitudes');
 const pagos = require('./pagos');
+const tutorial = require('./tutorial');
 
 // Un error suelto de WhatsApp (p. ej. "Connection Closed") ya no tumba todo el servidor.
 process.on('unhandledRejection', e => console.error('[Multi Bot] Error no controlado:', e?.message || e));
@@ -36,6 +37,7 @@ tgUser.init(DATA_DIR);
 users.init(DATA_DIR, PANEL_PASSWORD);
 solicitudes.init(DATA_DIR);
 pagos.init(DATA_DIR);
+tutorial.init(DATA_DIR);
 cerebro.init(DATA_DIR);
 
 const app = express();
@@ -367,7 +369,7 @@ const TOUCH = `<script>(function(){var d=document,seen={};
   d.addEventListener('submit',function(e){if(e.defaultPrevented||/respaldo/.test(e.target.action))return;var b=e.submitter||e.target.querySelector('button:not([type=button])');d.documentElement.classList.add('go');if(b){b.setAttribute('aria-busy','true');setTimeout(function(){b.disabled=true;},0);setTimeout(reset,40000);}});
   function reset(){d.documentElement.classList.remove('go');d.querySelectorAll('[aria-busy]').forEach(function(b){b.disabled=false;b.removeAttribute('aria-busy');});}
   addEventListener('pageshow',reset);})();</script>`;
-const page = (title, body, refresh = 0) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover,interactive-widget=resizes-visual">${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<meta name="theme-color" content="#000000"><title>${esc(title)}</title><style>${CSS}</style>${body}${TOUCH}</html>`;
+const page = (title, body, refresh = 0) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover,interactive-widget=resizes-visual">${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<meta name="theme-color" content="#000000"><title>${esc(title)}</title><style>${CSS}</style>${DEFS}${body}${TOUCH}</html>`;
 
 // ---- Panel principal ----
 app.get('/', (req, res) => {
@@ -442,10 +444,11 @@ app.get('/pendientes', (req, res) => {
 // "Es mío": usa tus respuestas y lo que sabe Absolute IA, y sirve para mandarte avisos.
 app.post('/s/:id/mio', adminOnly, (req, res) => { const s = get(req, res); if (!s) return; if (!s.config.owner) { s.config.useGeneralKnowledge = 'si'; s.save(); s.log('Marcado como número tuyo: ya usa tus respuestas y lo de Absolute IA.'); } res.redirect('/'); });
 app.get('/mas', (req, res) => res.send(page('Más · Multi Bot', `${topBar(req)}
-  <h1>Más</h1><p>Entraste como ${esc(req.isAdmin ? 'admin' : showPhone(users.displayName(req.user.username)))}</p>
-  ${req.isAdmin ? `<h2 class="mt">Negocio</h2><div class="tiles">${tileLink('/pagos', 'pagos', 'Pagos', pagos.link() ? 'Botón Pagar activo' : 'Falta tu enlace de cobro')}${tileLink('/usuarios', 'grupos', 'Usuarios', users.userCount() + ' con acceso')}</div>
-  <h2 class="mt">Sistema</h2><div class="tiles">${tileLink('/asistente', 'asistente', 'Asistente', 'Te enseña a usar la app')}${tileLink('/?ver=telegram', 'telegram', 'Telegram', tgUser.status())}${tileLink('/respaldo', 'respaldo', 'Respaldo', 'Descargar o restaurar tus datos')}${tileLink('/limpiar', 'eliminar', 'Borrar números sin vincular', unlinked().length + ' sin WhatsApp')}${tileLink('/cuenta', 'clave', 'Mi contraseña', 'Cambiar tu contraseña')}</div>`
-    : `<div class="tiles">${tileLink('/activar', 'agregar', 'Activar otro número', 'Con el código que te dieron')}${tileLink('/cuenta', 'clave', 'Mi contraseña', 'Cambiar tu contraseña')}</div>`}
+  <div class="me"><div><h1>Más</h1><span class="pill">${icon(req.isAdmin ? 'moderacion' : 'persona')}Entraste como ${esc(req.isAdmin ? 'admin' : showPhone(users.displayName(req.user.username)))}</span></div><span class="avatar" aria-hidden="true">${icon('persona')}${req.isAdmin ? `<i>${icon('corona')}</i>` : ''}</span></div>
+  ${req.isAdmin ? `<h2 class="mt big">${icon('configurar')}Negocio</h2><div class="tiles">${tileLink('/pagos', 'pagos', 'Pagos', pagos.link() ? 'Botón Pagar activo' : 'Falta tu enlace de cobro')}${tileLink('/usuarios', 'grupos', 'Usuarios', users.userCount() + ' con acceso')}</div>
+  <h2 class="mt big">${icon('ayuda')}Ayuda</h2><div class="tiles">${tileLink('/tutorial', 'tutorial', 'Tutorial', tutorial.info() ? 'Mira cómo se usa' : req.isAdmin ? 'Falta subir el video' : 'Muy pronto')}${tileLink('/sugerencias', 'sugerencias', 'Sugerencias', req.isAdmin ? 'Ideas para mejorar la app' : 'Dinos qué te gustaría', req.isAdmin ? solicitudes.ideas().filter(x => !x.done).length : 0)}${tileLink('/asistente', 'asistente', 'Asistente', 'Te enseña a usar la app')}</div>
+  <h2 class="mt big">${icon('ajustes')}Sistema</h2><div class="tiles">${tileLink('/?ver=telegram', 'telegram', 'Telegram', tgUser.status())}${tileLink('/respaldo', 'respaldo', 'Respaldo', 'Descargar o restaurar tus datos')}${tileLink('/limpiar', 'eliminar', 'Borrar números sin vincular', unlinked().length + ' sin WhatsApp')}${tileLink('/cuenta', 'clave', 'Mi contraseña', 'Cambiar tu contraseña')}</div>`
+    : `<div class="tiles">${tileLink('/activar', 'agregar', 'Activar otro número', 'Con el código que te dieron')}${tileLink('/cuenta', 'clave', 'Mi contraseña', 'Cambiar tu contraseña')}</div><h2 class="mt big">${icon('ayuda')}Ayuda</h2><div class="tiles">${tileLink('/tutorial', 'tutorial', 'Tutorial', tutorial.info() ? 'Mira cómo se usa' : req.isAdmin ? 'Falta subir el video' : 'Muy pronto')}${tileLink('/sugerencias', 'sugerencias', 'Sugerencias', req.isAdmin ? 'Ideas para mejorar la app' : 'Dinos qué te gustaría', req.isAdmin ? solicitudes.ideas().filter(x => !x.done).length : 0)}</div>`}
   <form method="post" action="/logout" style="margin-top:8px"><button class="ghost">Cerrar sesión</button></form>`)));
 
 const cleanOwner = v => { const u = String(v || '').trim().toLowerCase(); return users.exists(u) ? u : ''; };
@@ -1052,6 +1055,43 @@ app.post('/respaldo/restaurar', adminOnly, express.text({ type: 'text/plain', li
   setTimeout(() => process.exit(0), 1500);                                      // Render lo levanta de nuevo con los datos restaurados
 });
 
+// ---- Tutorial en video ----
+app.get('/tutorial', (req, res) => {
+  const v = tutorial.info();
+  res.send(page('Tutorial · Multi Bot', `${topBar(req)}
+  <a class="back" href="/mas">${backIcon}Más</a>${title('tutorial', 'Tutorial')}<p>Mira cómo se usa la app, paso a paso.</p>
+  ${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
+  <section>${v ? `<video class="video" controls playsinline preload="metadata" src="/tutorial/video?v=${v.at}"></video>` : `<div class="empty">${icon('tutorial')}<p>${req.isAdmin ? 'Todavía no has subido el video.' : 'El video estará aquí muy pronto.'}</p></div>`}</section>
+  ${req.isAdmin ? `<section><h2>${v ? 'Cambiar el video' : 'Subir el video'}</h2><p><small>MP4, MOV o WEBM, máximo 150 MB. No enseñes contraseñas ni datos de clientes: lo ven todos los que entran al panel.</small></p>
+    <label for="tf">Video</label><input type="file" id="tf" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm"><progress id="tp" max="100" value="0" hidden></progress><p id="tm" aria-live="polite"></p>
+    <button type="button" id="tb">Subir video</button>${v ? `<form method="post" action="/tutorial/borrar" onsubmit="return confirm('¿Quitar el video?')" style="margin-top:12px"><button class="danger">Quitar video</button></form>` : ''}</section>
+  <script>(function(){var f=document.getElementById('tf'),b=document.getElementById('tb'),m=document.getElementById('tm'),p=document.getElementById('tp');b.addEventListener('click',function(){var x=f.files[0];if(!x){m.textContent='Elige el video.';return;}if(x.size>157286400){m.textContent='Pesa más de 150 MB. Usa uno más corto.';return;}
+    var t=x.type||({mp4:'video/mp4',mov:'video/quicktime',webm:'video/webm'})[x.name.split('.').pop().toLowerCase()]||'',q=new XMLHttpRequest();b.disabled=true;p.hidden=false;m.textContent='Subiendo… no cierres esta pantalla.';q.open('POST','/tutorial');q.setRequestHeader('Content-Type',t||'application/octet-stream');
+    q.upload.onprogress=function(e){if(e.lengthComputable)p.value=e.loaded/e.total*100;};q.onload=function(){if(q.status===200)location.href='/tutorial?msg='+encodeURIComponent(q.responseText);else{m.textContent=q.responseText;b.disabled=false;p.hidden=true;}};q.onerror=function(){m.textContent='Se cortó la conexión. Inténtalo otra vez.';b.disabled=false;p.hidden=true;};q.send(x);});})();</script>` : `<p>¿Te quedó una duda? <a href="/asistente">Pregúntale al Asistente</a>.</p>`}`));
+});
+app.get('/tutorial/video', (req, res) => tutorial.send(req, res));
+app.post('/tutorial', adminOnly, (req, res) => tutorial.save(req, (code, text) => { if (!res.headersSent) res.status(code).send(text); }));
+app.post('/tutorial/borrar', adminOnly, (req, res) => { tutorial.remove(); res.redirect('/tutorial?msg=' + encodeURIComponent('Video quitado.')); });
+
+// ---- Sugerencias: ideas de los clientes y del propio admin ----
+app.get('/sugerencias', (req, res) => {
+  const A = req.isAdmin, u = req.user.username, items = solicitudes.ideas().filter(x => A || x.user === u).slice(0, 100);
+  const html = page('Sugerencias · Multi Bot', `${topBar(req)}
+  <a class="back" href="/mas">${backIcon}Más</a>${title('sugerencias', 'Sugerencias')}<p>${A ? 'Las ideas de tus clientes y las tuyas, en un solo lugar.' : '¿Qué te gustaría que tuviera la app?'}</p>
+  ${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
+  <section><form method="post" action="/sugerencias"><label for="st">${A ? 'Apuntar una idea' : 'Tu sugerencia'}</label><textarea id="st" name="texto" rows="4" maxlength="2000" required placeholder="Me gustaría que…"></textarea><button>${A ? 'Guardar idea' : 'Enviar sugerencia'}</button></form></section>
+  ${items.length ? `<h2 class="mt">${A ? 'Recibidas' : 'Las que has enviado'} (${items.length})</h2>` + items.map(x => `<section><p><span class="badge ${x.done ? 'ok' : 'warn'}">${x.done ? 'Revisada' : 'Nueva'}</span> <small>${A ? esc(x.user === u ? 'Tuya' : showPhone(users.displayName(x.user))) + ' · ' : ''}${ago(x.at)}</small></p><div class="log">${esc(x.text)}</div>${x.reply ? `<p><b>Respuesta:</b></p><div class="log">${esc(x.reply)}</div>` : ''}
+    ${A && !x.done ? `<form method="post" action="/sugerencias/${esc(x.id)}">${x.user === u ? '' : '<label>Respuesta (opcional)</label><textarea name="reply" rows="2"></textarea>'}<button class="ghost">Marcar como revisada</button></form>` : ''}</section>`).join('') : ''}`);
+  if (!A) solicitudes.markSeen(u, true);
+  res.send(html);
+});
+app.post('/sugerencias', (req, res) => {
+  const r = solicitudes.create({ user: req.user.username, sessionId: '', label: 'Sugerencia', type: 'sugerencia', text: req.body.texto, noLimit: req.isAdmin });
+  if (r.ok && !req.isAdmin) notifyAdmin(r.item).catch(() => {});
+  res.redirect('/sugerencias?msg=' + encodeURIComponent(r.error || (req.isAdmin ? 'Idea guardada.' : '¡Gracias! Ya recibimos tu sugerencia.')));
+});
+app.post('/sugerencias/:rid', adminOnly, (req, res) => { const r = solicitudes.answer(req.params.rid, req.body.reply); res.redirect('/sugerencias?msg=' + encodeURIComponent(r.error || 'Marcada como revisada.')); });
+
 // ---- Pagos: enlace de la pasarela (solo admin) ----
 app.get('/pagos', adminOnly, (req, res) => res.send(page('Pagos · Multi Bot', `${topBar(req)}
   <a class="back" href="/mas">${backIcon}Más</a>${title('pagos', 'Pagos')}<p>Tus clientes ven un botón “Pagar” que abre tu pasarela.</p>
@@ -1114,7 +1154,7 @@ const solCard = (x, extra = '') => `<div class="card" style="margin:10px 0">
     ${x.reply ? `<p><b>Respuesta:</b></p><div class="log">${esc(x.reply)}</div>` : ''}${extra}</div>`;
 // Aviso por WhatsApp al admin desde uno de SUS números conectados (nunca desde el de un cliente).
 async function notifyAdmin(item) {
-  await sendFromAdmin(supportPhone(), `🔔 Solicitud de ${users.displayName(item.user)} (${item.label})\n${solicitudes.TYPES[item.type]}\n\n${item.text}\n\nContéstala en el panel → Solicitudes.`);
+  await sendFromAdmin(supportPhone(), `🔔 Solicitud de ${users.displayName(item.user)} (${item.label})\n${solicitudes.TYPES[item.type] || 'Sugerencia'}\n\n${item.text}\n\n${item.type === 'sugerencia' ? 'Está en el panel → Más → Sugerencias.' : 'Contéstala en el panel → Solicitudes.'}`);
 }
 // ---- Asistente: enseña a usar la app ----
 const GUIDE_AI_DAILY = 15, guideUse = new Map();
