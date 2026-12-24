@@ -290,7 +290,7 @@ async function vigilar() {
         if (key && c.rentNotified !== key) {
           c.rentNotified = key; s.save();
           const when = left === 0 ? 'vence *hoy*' : left === 1 ? 'vence *mañana*' : `vence en *${left} días*`;
-          const ok = await sendFromAdmin(clientPhone(s), `⏰ La renta de tu bot *${s.label}* ${when}.\n${pagos.link() ? `Paga aquí para no quedarte sin servicio:\n${pagos.link()}\n\nCuando pagues, avísanos en tu panel → Pedir ayuda.` : 'Escríbenos para renovarla.'}`, s);
+          const ok = await sendFromAdmin(clientPhone(s), `⏰ ${isTrial(s) ? 'La prueba gratis' : 'La renta'} de tu bot *${s.label}* ${when}.\n${pagos.link() ? `Paga aquí para no quedarte sin servicio:\n${pagos.link()}\n\nCuando pagues, avísanos en tu panel → Pedir ayuda.` : 'Escríbenos para renovarla.'}`, s);
           s.log(ok ? 'Aviso de renta enviado al cliente.' : 'No se pudo mandar el aviso de renta al cliente.');
         }
       }
@@ -307,7 +307,7 @@ async function vigilar() {
 // Reloj global: avisos programados y vencimientos de renta.
 setInterval(() => {
   for (const s of sessions.values()) {
-    if (s.expired && !s.config.expiredNotified) { s.config.expiredNotified = true; s.save(); s.log('⏰ La renta venció: avisos, moderación y envíos quedan en pausa hasta que la renueves.'); }
+    if (s.expired && !s.config.expiredNotified) { s.config.expiredNotified = true; s.save(); if (isTrial(s)) sendFromAdmin(supportPhone(), `🎁 Terminó la prueba gratis de ${s.config.sale.client} (${fmtPhone(s.config.phone)}). Su bot quedó en pausa. Si te paga, entra a su número → Renta y toca +30 días.`, s).catch(() => {}); s.log('⏰ La renta venció: avisos, moderación y envíos quedan en pausa hasta que la renueves.'); }
     s.tickAvisos().catch(e => s.log('Error en avisos: ' + e.message));
     s.tickHandoffs().catch(e => s.log('Error al regresar el bot: ' + e.message));
     s.tickSchedules().catch(e => s.log('Error en mensajes programados: ' + e.message));
@@ -360,7 +360,7 @@ function rentalState(s) {
   if (!s.config.active) return ['warn', 'Pausado'];
   if (!s.config.expiresAt) return ['off', 'Sin vencimiento'];
   const d = s.daysLeft;
-  if (d <= 0) return ['bad', 'Renta vencida'];
+  if (d <= 0) return ['bad', isTrial(s) ? 'Prueba terminada' : 'Renta vencida'];
   if (d <= 3) return ['warn', `Vence en ${d} día${d === 1 ? '' : 's'}`];
   return ['off', 'Vence ' + fmtDate(s.config.expiresAt)];
 }
@@ -729,7 +729,7 @@ app.get('/s/:id', (req, res) => {
     <input name="profileStatus" maxlength="139" value="${esc(c.profileStatus)}"><button>Guardar y aplicar</button></form>
   </section>` },
     renta: { name: 'Renta', info: () => c.expiresAt ? 'Vence: ' + fmtDate(c.expiresAt) : 'Sin vencimiento', html: () => `<section><h2>Renta</h2>
-    <p>Vence: <b>${fmtDate(c.expiresAt)}</b>${s.daysLeft !== null ? ` (${s.daysLeft > 0 ? 'faltan ' + s.daysLeft + ' días' : 'vencido'})` : ''}</p>
+    ${isTrial(s) ? `<p role="status">🎁 Está en prueba gratis.${A ? ' Cuando te pague, toca +30 días y ya cuenta como venta.' : ''}</p>` : ''}<p>Vence: <b>${fmtDate(c.expiresAt)}</b>${s.daysLeft !== null ? ` (${s.daysLeft > 0 ? 'faltan ' + s.daysLeft + ' días' : 'vencido'})` : ''}</p>
     ${!A ? '<p><small>Para renovar o pausar este número, contacta al administrador.</small></p>' + (pagos.link() ? payButton() + `<p><a href="/ayuda?numero=${s.id}&tipo=renta">¿Ya pagaste? Avísanos para renovar</a></p>` : '') : `
     <form method="post" action="/s/${s.id}/extend" class="inline"><input type="hidden" name="days" value="30"><button>+30 días</button></form>
     <form method="post" action="/s/${s.id}/extend" class="inline"><input type="hidden" name="days" value="7"><button class="ghost">+7 días</button></form>
@@ -964,13 +964,14 @@ app.post('/s/:id/rental', adminOnly, (req, res) => {
   c.owner = cleanOwner(req.body.owner);
   c.expiresAt = fromInputDate(req.body.expiresAt);
   if (!s.expired) c.expiredNotified = false;
+  if (!c.expiresAt || s.daysLeft >= 28) endTrial(s);
   s.save(); s.log(`Renta actualizada. Vence: ${fmtDate(c.expiresAt)}.`);
   res.redirect('/s/' + s.id + '?ver=renta');
 });
 app.post('/s/:id/extend', adminOnly, (req, res) => {
   const s = get(req, res); if (!s) return;
   s.extend(Math.max(1, Math.min(366, Number(req.body.days) || 30)));
-  s.config.expiredNotified = false; s.save();
+  s.config.expiredNotified = false; if (Number(req.body.days) >= 28) endTrial(s); s.save();
   res.redirect('/s/' + s.id + '?ver=renta');
 });
 app.post('/s/:id/toggle', adminOnly, (req, res) => {
@@ -1387,6 +1388,17 @@ const COPY_JS = `document.addEventListener('click',function(e){var b=e.target.cl
       var old=function(){var a=document.createElement('textarea');a.value=b.dataset.t;document.body.appendChild(a);a.select();var y=document.execCommand('copy');a.remove();if(y)ok();else b.textContent='Mantén presionado el texto para copiarlo';};
       if(navigator.clipboard)navigator.clipboard.writeText(b.dataset.t).then(ok,old);else old();});`;
 // Venta: config.sale = { by, client, phone, at }. Apartado = vendido pero el cliente todavía no activa.
+// Prueba gratis: sale.trial. Al renovar se marca sale.paidAt y ya cuenta como venta.
+const TRIAL_DAYS = 5;
+const isTrial = s => Boolean(s.config.sale?.trial && !s.config.sale.paidAt);
+const endTrial = s => { if (isTrial(s)) s.config.sale.paidAt = Date.now(); };   // renovó por un mes o más
+const hadTrial = phone => { const k = users.phoneKey(phone); return Boolean(k) && [...sessions.values()].some(s => s.config.sale?.trial && users.phoneKey(s.config.sale.phone) === k); };
+const paidSales = list => list.filter(s => !isTrial(s) && thisMonth(s.config.sale.paidAt || s.config.sale.at)).length;
+const trialTag = s => isTrial(s) ? ' · prueba gratis' : '';
+function startSale(s, by, client, phone, trial) {
+  s.config.sale = { by, client, phone, at: Date.now() }; s.config.client = client;
+  if (trial) { s.config.sale.trial = true; s.config.sale.fullDays = s.config.activation.days; s.config.activation.days = TRIAL_DAYS; }
+}
 const isHeld = s => inStock(s) && Boolean(s.config.sale), forSale = s => inStock(s) && !s.config.sale;
 // Revisión: el código no se enseña ni sirve hasta que el admin aprueba la venta o pasan 12 horas.
 const REVIEW_MS = 12 * 3600000;
@@ -1399,7 +1411,7 @@ function approveSale(s, how) {
 setInterval(() => { for (const s of sessions.values()) if (isHeld(s) && !s.config.sale.okAt && !inReview(s)) approveSale(s, 'se cumplieron 12 horas'); }, 60000).unref();
 const byAge = (a, b) => a.config.activation.createdAt - b.config.activation.createdAt;
 const saleTicket = s => { const t = ticketOf(s), p = s.config.sale?.phone; return `<div class="log">${esc(t)}</div><button type="button" class="copy" data-t="${esc(t)}">Copiar para mandar al cliente</button>${p ? `<a class="btn ghost" style="margin-top:12px;width:100%" href="${esc(waLink(p, t))}" target="_blank" rel="noopener">Mandar por WhatsApp</a>` : ''}`; };
-function releaseSale(s) { delete s.config.sale; s.config.client = ''; s.config.activation.code = newCode(); s.save(); }
+function releaseSale(s) { if (s.config.sale?.trial) s.config.activation.days = s.config.sale.fullDays; delete s.config.sale; s.config.client = ''; s.config.activation.code = newCode(); s.save(); }
 app.get('/inventario', adminOnly, (req, res) => {
   const msg = req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : '';
   const all = [...sessions.values()].filter(s => s.config.activation);
@@ -1411,12 +1423,13 @@ app.get('/inventario', adminOnly, (req, res) => {
     return `<details class="stock" data-q="${esc((digits(s.config.phone) + ' ' + a.code).toLowerCase())}">
       <summary><span class="tx"><b>${esc(fmtPhone(s.config.phone))}</b><small>${a.days ? a.days + ' días de renta' : 'Sin vencimiento'}</small></span><span class="code">${esc(a.code)}</span>${chevron}</summary>
       <div><div class="log">${esc(ticket)}</div><button type="button" class="copy" data-t="${esc(ticket)}">Copiar para mandar al cliente</button>
+      <details class="more"><summary>Dar prueba gratis de ${TRIAL_DAYS} días</summary><form method="post" action="/inventario/${s.id}/prueba"><label>Nombre del cliente</label><input name="client" maxlength="60" required><label>WhatsApp del cliente</label><input name="phone" inputmode="tel" maxlength="20" required placeholder="998 123 4567"><button>Dar prueba gratis</button></form></details>
       <form method="post" action="/inventario/${s.id}/codigo" class="inline"><button class="ghost">Nuevo código</button></form>
       <form method="post" action="/inventario/${s.id}/quitar" class="inline" onsubmit="return confirm('¿Quitar ${esc(fmtPhone(s.config.phone))} del inventario?')"><button class="danger">Quitar</button></form></div>
     </details>`; }).join('') || `<div class="empty">${icon('inventario')}<p>No hay números disponibles.<br>Toca “Agregar números”.</p></div>`;
   const soldHtml = sold.map(s => `<a class="card" href="/s/${s.id}">
       <h3>${esc(fmtPhone(s.config.phone) || s.label)}</h3>
-      <p>Cliente: <b>${esc(s.config.client || s.config.owner || '—')}</b>${s.config.owner ? ' · usuario ' + esc(s.config.owner) : ''}${s.config.sale ? '<br><small>Vendido por ' + esc(users.displayName(s.config.sale.by)) + '</small>' : ''}</p>
+      <p>Cliente: <b>${esc(s.config.client || s.config.owner || '—')}</b>${s.config.owner ? ' · usuario ' + esc(s.config.owner) : ''}${trialTag(s)}${s.config.sale ? '<br><small>Vendido por ' + esc(users.displayName(s.config.sale.by)) + '</small>' : ''}</p>
       <p><small>Activado ${new Date(s.config.activation.usedAt).toLocaleDateString('es-MX', { timeZone: 'America/Cancun', day: 'numeric', month: 'short', year: 'numeric' })} · Vence: ${fmtDate(s.config.expiresAt)}</small></p>
       <p>${connBadge(s)} ${rentalBadge(s)}</p>
     </a>`).join('') || '<p><small>Todavía no has vendido ninguno.</small></p>';
@@ -1425,8 +1438,8 @@ app.get('/inventario', adminOnly, (req, res) => {
   ${title('inventario', 'Inventario de eSIMs')}
   <p>Toca un número, copia su texto y mándaselo al cliente. Con eso entra y activa su bot.</p>
   ${msg}
-  ${review.length ? `<h2 class="mt">Por revisar (${review.length})</h2><div class="lines">${review.map(s => { const v = s.config.sale; return `<details class="stock"${review.length === 1 || req.query.venta === s.id ? ' open' : ''}><summary><span class="tx"><b>${esc(v.client)}</b><small>${esc(fmtPhone(s.config.phone))} · lo vendió ${esc(users.displayName(v.by))}</small><span class="badge warn">Se aprueba sola en ${reviewLeft(s)}</span></span>${chevron}</summary><div>
-    <p>Vendido ${ago(v.at)} · ${s.config.activation.days ? s.config.activation.days + ' días de renta' : 'sin vencimiento'}${v.phone ? ` · <a href="${esc(waLink(v.phone, ''))}" target="_blank" rel="noopener">Escribirle al cliente</a>` : ''}</p>
+  ${review.length ? `<h2 class="mt">Por revisar (${review.length})</h2><div class="lines">${review.map(s => { const v = s.config.sale; return `<details class="stock"${review.length === 1 || req.query.venta === s.id ? ' open' : ''}><summary><span class="tx"><b>${esc(v.client)}</b><small>${esc(fmtPhone(s.config.phone))} · lo vendió ${esc(users.displayName(v.by))}${trialTag(s)}</small><span class="badge warn">Se aprueba sola en ${reviewLeft(s)}</span></span>${chevron}</summary><div>
+    <p>Vendido ${ago(v.at)} · ${s.config.activation.days ? s.config.activation.days + (isTrial(s) ? ' días de prueba gratis' : ' días de renta') : 'sin vencimiento'}${v.phone ? ` · <a href="${esc(waLink(v.phone, ''))}" target="_blank" rel="noopener">Escribirle al cliente</a>` : ''}</p>
     <form method="post" action="/inventario/${s.id}/aprobar"><button>Aprobar venta</button></form>
     ${adjust(s)}
     <form method="post" action="/inventario/${s.id}/liberar" onsubmit="return confirm('¿Rechazar esta venta? El número vuelve al inventario.')"><button class="danger">Rechazar venta</button></form></div></details>`; }).join('')}</div>` : ''}
@@ -1442,7 +1455,7 @@ app.get('/inventario', adminOnly, (req, res) => {
   <h2 class="mt">Por vender (${avail.length})</h2>
   ${avail.length > 6 ? '<input class="find" id="find" type="search" placeholder="Buscar número o código" aria-label="Buscar número o código">' : ''}
   <div class="lines">${availHtml}</div>
-  ${held.length ? `<h2 class="mt">Vendidos, por activar (${held.length})</h2><div class="lines">${held.map(s => `<details class="stock"><summary><span class="tx"><b>${esc(fmtPhone(s.config.phone))}</b><small>${esc(s.config.sale.client)} · lo vendió ${esc(users.displayName(s.config.sale.by))}</small></span>${chevron}</summary><div>${saleTicket(s)}${adjust(s)}
+  ${held.length ? `<h2 class="mt">Vendidos, por activar (${held.length})</h2><div class="lines">${held.map(s => `<details class="stock"><summary><span class="tx"><b>${esc(fmtPhone(s.config.phone))}</b><small>${esc(s.config.sale.client)} · ${s.config.sale.by === 'admin' ? 'lo diste tú' : 'lo vendió ' + esc(users.displayName(s.config.sale.by))}${trialTag(s)}</small></span>${chevron}</summary><div>${saleTicket(s)}${adjust(s)}
     <form method="post" action="/inventario/${s.id}/liberar" onsubmit="return confirm('¿Cancelar esta venta? El código actual deja de servir.')"><button class="danger">Cancelar venta</button></form></div></details>`).join('')}</div>` : ''}
   <details class="group"><summary><span class="ic">${icon('pagos')}</span><span class="tx"><b>Vendidos (${sold.length})</b><small>Clientes que ya activaron</small></span>${chevron}</summary><div class="cards pad">${soldHtml}</div></details>
   <script>(function(){var f=document.getElementById('find'),l=document.querySelectorAll('.stock');
@@ -1476,6 +1489,17 @@ app.post('/inventario/:id/codigo', adminOnly, (req, res) => {
   const s = stockItem(req, res); if (!s) return;
   s.config.activation.code = newCode(); s.save();
   backToInv(res, `Nuevo código para ${fmtPhone(s.config.phone)}: ${s.config.activation.code}. El anterior ya no sirve.`);
+});
+app.post('/inventario/:id/prueba', adminOnly, (req, res) => {
+  const s = stockItem(req, res); if (!s) return;
+  if (!forSale(s)) return backToInv(res, 'Ese número ya está vendido.');
+  const client = String(req.body.client || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  let phone = digits(req.body.phone); if (phone.length === 10) phone = '52' + phone;
+  if (!client || phone.length < 11 || phone.length > 15) return backToInv(res, 'Para la prueba gratis escribe el nombre y el WhatsApp del cliente.');
+  if (hadTrial(phone)) return backToInv(res, 'Ese cliente ya tuvo su prueba gratis.');
+  startSale(s, 'admin', client, phone, true); s.config.sale.okAt = Date.now(); s.save();
+  s.log(`Prueba gratis de ${TRIAL_DAYS} días para ${client}.`);
+  backToInv(res, `Prueba gratis lista para ${client}. Su código está abajo, en “Vendidos, por activar”. Los ${TRIAL_DAYS} días empiezan cuando lo active.`);
 });
 app.post('/inventario/:id/aprobar', adminOnly, (req, res) => {
   const s = stockItem(req, res); if (!s) return;
@@ -1514,17 +1538,18 @@ const thisMonth = ms => localNow(ms).day.slice(0, 7) === localNow().day.slice(0,
 const sellerOnly = (req, res, next) => req.isSeller ? next() : res.redirect(req.isAdmin ? '/inventario' : '/');
 app.get('/vender', sellerOnly, (req, res) => {
   const mine = salesOf(req.user.username), held = mine.filter(inStock), stock = [...sessions.values()].filter(forSale).sort(byAge);
-  const formHtml = `<section><h2>Nueva venta</h2>${stock.length ? `<p><small>Registra la venta cuando ya te pagaron. El administrador la revisa y luego te sale el código, en máximo 12 horas.</small></p><form method="post" action="/vender">
+  const formHtml = `<section><h2>Nueva venta</h2>${stock.length ? `<p><small>Registra la venta cuando ya te pagaron, o marca la prueba gratis. El administrador la revisa y luego te sale el código, en máximo 12 horas.</small></p><form method="post" action="/vender">
     <label for="vn">Número</label><select id="vn" name="id">${stock.map(s => `<option value="${s.id}">${esc(fmtPhone(s.config.phone))} · ${s.config.activation.days ? s.config.activation.days + ' días' : 'sin vencimiento'}</option>`).join('')}</select>
     <label for="vc">Nombre del cliente</label><input id="vc" name="client" maxlength="60" required placeholder="Ana López">
     <label for="vp">WhatsApp del cliente (opcional)</label><input id="vp" name="phone" inputmode="tel" maxlength="20" placeholder="998 123 4567">
+    <label class="chk"><input type="checkbox" name="trial" value="si"> Es prueba gratis de ${TRIAL_DAYS} días</label><p><small>Para la prueba el WhatsApp del cliente es obligatorio. Solo una por cliente.</small></p>
     <button>Registrar venta</button></form>` : `<div class="empty">${icon('inventario')}<p>No hay números disponibles.<br>Pídele más al administrador.</p></div>`}</section>`;
-  const heldHtml = held.length ? `<h2 class="mt">Falta que activen (${held.length})</h2><div class="lines">${held.map(s => `<details class="stock"${req.query.nuevo === s.id ? ' open' : ''}><summary><span class="tx"><b>${esc(s.config.sale.client)}</b><small>${esc(fmtPhone(s.config.phone))} · ${ago(s.config.sale.at)}</small><span class="badge ${inReview(s) ? 'warn' : 'ok'}">${inReview(s) ? 'En revisión' : 'Aprobada, manda el código'}</span></span>${chevron}</summary><div>${inReview(s) ? `<p>El administrador está revisando esta venta. El código sale en cuanto la apruebe, o en ${reviewLeft(s)} a más tardar.</p>` : saleTicket(s)}
+  const heldHtml = held.length ? `<h2 class="mt">Falta que activen (${held.length})</h2><div class="lines">${held.map(s => `<details class="stock"${req.query.nuevo === s.id ? ' open' : ''}><summary><span class="tx"><b>${esc(s.config.sale.client)}</b><small>${esc(fmtPhone(s.config.phone))} · ${ago(s.config.sale.at)}${trialTag(s)}</small><span class="badge ${inReview(s) ? 'warn' : 'ok'}">${inReview(s) ? 'En revisión' : 'Aprobada, manda el código'}</span></span>${chevron}</summary><div>${inReview(s) ? `<p>El administrador está revisando esta venta. El código sale en cuanto la apruebe, o en ${reviewLeft(s)} a más tardar.</p>` : saleTicket(s)}
     <form method="post" action="/vender/${s.id}/cancelar" onsubmit="return confirm('¿Cancelar esta venta? El código deja de servir y el número vuelve al inventario.')"><button class="danger">Cancelar venta</button></form></div></details>`).join('')}</div><script>(function(){${COPY_JS}})();</script>` : '';
   res.send(page('Vender · Multi Bot', `${topBar(req)}
   <p class="brand">${BRAND}</p><h1>Vender</h1>
   ${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
-  <ul class="sum"><li><b>${stock.length}</b>Disponibles</li><li class="${held.length ? 'warn' : ''}"><b>${held.length}</b>Por activar</li><li class="ok"><b>${mine.filter(s => thisMonth(s.config.sale.at)).length}</b>Ventas del mes</li></ul>
+  <ul class="sum"><li><b>${stock.length}</b>Disponibles</li><li class="${held.length ? 'warn' : ''}"><b>${held.length}</b>Por activar</li><li class="ok"><b>${paidSales(mine)}</b>Ventas del mes</li></ul>
   ${req.query.nuevo ? heldHtml + formHtml : formHtml + heldHtml}`));
 });
 app.post('/vender', sellerOnly, (req, res) => {
@@ -1534,10 +1559,13 @@ app.post('/vender', sellerOnly, (req, res) => {
   if (!s || !forSale(s)) return back('Ese número ya se vendió. Elige otro.');
   let phone = digits(req.body.phone); if (phone.length === 10) phone = '52' + phone;
   if (phone && (phone.length < 11 || phone.length > 15)) return back('El WhatsApp del cliente no parece válido. Revísalo o déjalo vacío.');
-  s.config.sale = { by: req.user.username, client, phone, at: Date.now() }; s.config.client = client; s.save();
-  s.log(`Vendido por ${req.user.username} a ${client}.`);
-  sendFromAdmin(supportPhone(), `💰 ${users.displayName(req.user.username)} vendió el ${fmtPhone(s.config.phone)} a ${client}.\nTienes 12 horas para revisarla en la app → Inventario. Si no haces nada, se aprueba sola.`).catch(() => {});
-  back('Venta registrada. Está en revisión: el código te sale aquí en máximo 12 horas.', s.id);
+  const trial = req.body.trial === 'si';
+  if (trial && !phone) return back('Para la prueba gratis escribe el WhatsApp del cliente.');
+  if (trial && hadTrial(phone)) return back('Ese cliente ya tuvo su prueba gratis.');
+  startSale(s, req.user.username, client, phone, trial); s.save();
+  s.log(`${trial ? 'Prueba gratis dada' : 'Vendido'} por ${req.user.username} a ${client}.`);
+  sendFromAdmin(supportPhone(), `${trial ? '🎁' : '💰'} ${users.displayName(req.user.username)} ${trial ? `quiere dar ${TRIAL_DAYS} días de prueba gratis en` : 'vendió'} el ${fmtPhone(s.config.phone)} a ${client}.\nTienes 12 horas para revisarla en la app → Inventario. Si no haces nada, se aprueba sola.`).catch(() => {});
+  back((trial ? 'Prueba gratis' : 'Venta') + ' registrada. Está en revisión: el código te sale aquí en máximo 12 horas.', s.id);
 });
 app.post('/vender/:id/cancelar', sellerOnly, (req, res) => {
   const s = sessions.get(req.params.id);
@@ -1549,7 +1577,7 @@ app.get('/vender/clientes', sellerOnly, (req, res) => {
   const list = salesOf(req.user.username).filter(s => !inStock(s));
   res.send(page('Mis clientes · Multi Bot', `${topBar(req)}
   <h1>Mis clientes</h1><p>Los que ya activaron su bot. Para renovar o pausar, avísale al administrador.</p>
-  ${list.length ? `<div class="lines">${list.map(s => { const [cls, t] = lineState(s), rent = rentalState(s); return `<div class="line">${signal(cls)}<span class="tx"><b>${esc(s.config.sale.client)}</b><small>${esc(fmtPhone(s.config.phone))}</small><span class="st"><span class="badge ${cls}">${esc(t)}</span><span class="badge ${rent[0]}">${esc(rent[1])}</span></span></span>${s.config.sale.phone ? `<a class="btn ghost" href="${esc(waLink(s.config.sale.phone, ''))}" target="_blank" rel="noopener">Escribirle</a>` : ''}</div>`; }).join('')}</div>` : `<section><div class="empty">${icon('grupos')}<p>Todavía no tienes clientes activos.</p></div></section>`}`));
+  ${list.length ? `<div class="lines">${list.map(s => { const [cls, t] = lineState(s), rent = rentalState(s); return `<div class="line">${signal(cls)}<span class="tx"><b>${esc(s.config.sale.client)}</b><small>${esc(fmtPhone(s.config.phone))}${trialTag(s)}</small><span class="st"><span class="badge ${cls}">${esc(t)}</span><span class="badge ${rent[0]}">${esc(rent[1])}</span></span></span>${s.config.sale.phone ? `<a class="btn ghost" href="${esc(waLink(s.config.sale.phone, ''))}" target="_blank" rel="noopener">Escribirle</a>` : ''}</div>`; }).join('')}</div>` : `<section><div class="empty">${icon('grupos')}<p>Todavía no tienes clientes activos.</p></div></section>`}`));
 });
 app.get('/vendedores', adminOnly, (req, res) => {
   const list = users.list().filter(u => u.seller), full = list.length >= users.MAX_SELLERS;
@@ -1557,9 +1585,9 @@ app.get('/vendedores', adminOnly, (req, res) => {
   <a class="back" href="/mas">${backIcon}Más</a>${title('persona', 'Vendedores')}<p>Venden de tu inventario y ven solo sus ventas. No ven tus conversaciones, tus claves ni tu configuración.</p>
   ${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
   <h2 class="mt">Tu equipo (${list.length} de ${users.MAX_SELLERS})</h2>
-  ${list.length ? `<div class="lines">${list.map(u => { const v = salesOf(u.username), m = v.filter(s => thisMonth(s.config.sale.at)).length, p = '/usuarios/' + encodeURIComponent(u.username); return `<details class="stock"><summary><span class="tx"><b>${esc(u.name || u.username)}</b><small>${m} ${m === 1 ? 'venta' : 'ventas'} este mes · ${v.length} en total${u.active ? '' : ' · sin acceso'}</small></span>${chevron}</summary><div>
+  ${list.length ? `<div class="lines">${list.map(u => { const v = salesOf(u.username), m = paidSales(v), p = '/usuarios/' + encodeURIComponent(u.username); return `<details class="stock"><summary><span class="tx"><b>${esc(u.name || u.username)}</b><small>${m} ${m === 1 ? 'venta' : 'ventas'} este mes · ${v.length} en total${u.active ? '' : ' · sin acceso'}</small></span>${chevron}</summary><div>
     <p>Entra con el <b>${esc(showPhone(u.username))}</b></p>
-    ${v.length ? `<div class="log">${esc(v.slice(0, 50).map(s => `${fmtDate(s.config.sale.at)} · ${s.config.sale.client} · ${fmtPhone(s.config.phone)} · ${inReview(s) ? 'en revisión' : inStock(s) ? 'por activar' : 'activo'}`).join('\n'))}</div>` : ''}
+    ${v.length ? `<div class="log">${esc(v.slice(0, 50).map(s => `${fmtDate(s.config.sale.at)} · ${s.config.sale.client} · ${fmtPhone(s.config.phone)}${trialTag(s)} · ${inReview(s) ? 'en revisión' : inStock(s) ? 'por activar' : 'activo'}`).join('\n'))}</div>` : ''}
     <form method="post" action="${p}/password"><label>Contraseña nueva</label><input name="password" type="password" minlength="8" autocomplete="new-password" required><button class="ghost">Cambiar contraseña</button></form>
     <form method="post" action="${p}/toggle" class="inline"><button class="ghost">${u.active ? 'Quitar acceso' : 'Dar acceso'}</button></form>
     <form method="post" action="${p}/delete" class="inline" onsubmit="return confirm('¿Borrar a este vendedor? Sus ventas se conservan.')"><button class="danger">Borrar</button></form></div></details>`; }).join('')}</div>` : `<section><div class="empty">${icon('persona')}<p>Todavía no tienes vendedores.</p></div></section>`}
