@@ -1362,26 +1362,23 @@ app.post('/s/:id/cerebro/:bid/olvidar', adminOnly, async (req, res) => { const s
 
 // ---- Inventario de eSIMs con código de acceso (solo admin) ----
 const fmtPhone = p => { const d = users.phoneKey(p); return d.length === 10 ? `${d.slice(0, 3)} ${d.slice(3, 6)} ${d.slice(6)}` : d; };
-// Dirección que se le manda al cliente: la misma con la que tú entras. Con PUBLIC_URL (Render → Environment) se fija otra.
-const PUBLIC_URL = (process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
-const baseUrl = req => PUBLIC_URL || `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}`;
-const ticketOf = (s, link) => `Número: ${fmtPhone(s.config.phone)}\nCódigo de activación: ${s.config.activation.code}\nEntra aquí: ${link}`;
+// Texto para el cliente. Todos entran por la app, así que no lleva enlace.
+const ticketOf = s => `Número: ${fmtPhone(s.config.phone)}\nCódigo de activación: ${s.config.activation.code}\n\nAbre la app, escribe tu número y luego este código. Ahí mismo creas tu contraseña.`;
 const COPY_JS = `document.addEventListener('click',function(e){var b=e.target.closest('.copy');if(!b)return;var ok=function(){b.textContent='Copiado';setTimeout(function(){b.textContent='Copiar para mandar al cliente';},2000);};
       var old=function(){var a=document.createElement('textarea');a.value=b.dataset.t;document.body.appendChild(a);a.select();var y=document.execCommand('copy');a.remove();if(y)ok();else b.textContent='Mantén presionado el texto para copiarlo';};
       if(navigator.clipboard)navigator.clipboard.writeText(b.dataset.t).then(ok,old);else old();});`;
 // Venta: config.sale = { by, client, phone, at }. Apartado = vendido pero el cliente todavía no activa.
 const isHeld = s => inStock(s) && Boolean(s.config.sale), forSale = s => inStock(s) && !s.config.sale;
 const byAge = (a, b) => a.config.activation.createdAt - b.config.activation.createdAt;
-const saleTicket = (s, link) => { const t = ticketOf(s, link), p = s.config.sale?.phone; return `<div class="log">${esc(t)}</div><button type="button" class="copy" data-t="${esc(t)}">Copiar para mandar al cliente</button>${p ? `<a class="btn ghost" style="margin-top:12px;width:100%" href="${esc(waLink(p, t))}" target="_blank" rel="noopener">Mandar por WhatsApp</a>` : ''}`; };
+const saleTicket = s => { const t = ticketOf(s), p = s.config.sale?.phone; return `<div class="log">${esc(t)}</div><button type="button" class="copy" data-t="${esc(t)}">Copiar para mandar al cliente</button>${p ? `<a class="btn ghost" style="margin-top:12px;width:100%" href="${esc(waLink(p, t))}" target="_blank" rel="noopener">Mandar por WhatsApp</a>` : ''}`; };
 function releaseSale(s) { delete s.config.sale; s.config.client = ''; s.config.activation.code = newCode(); s.save(); }
 app.get('/inventario', adminOnly, (req, res) => {
   const msg = req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : '';
   const all = [...sessions.values()].filter(s => s.config.activation);
   const avail = all.filter(forSale).sort(byAge), held = all.filter(isHeld).sort((a, b) => b.config.sale.at - a.config.sale.at);
   const sold = all.filter(s => !inStock(s)).sort((a, b) => b.config.activation.usedAt - a.config.activation.usedAt);
-  const link = baseUrl(req) + '/login';
   const availHtml = avail.map(s => { const a = s.config.activation;
-    const ticket = ticketOf(s, link);
+    const ticket = ticketOf(s);
     return `<details class="stock" data-q="${esc((digits(s.config.phone) + ' ' + a.code).toLowerCase())}">
       <summary><span class="tx"><b>${esc(fmtPhone(s.config.phone))}</b><small>${a.days ? a.days + ' días de renta' : 'Sin vencimiento'}</small></span><span class="code">${esc(a.code)}</span>${chevron}</summary>
       <div><div class="log">${esc(ticket)}</div><button type="button" class="copy" data-t="${esc(ticket)}">Copiar para mandar al cliente</button>
@@ -1411,7 +1408,7 @@ app.get('/inventario', adminOnly, (req, res) => {
   <h2 class="mt">Por vender (${avail.length})</h2>
   ${avail.length > 6 ? '<input class="find" id="find" type="search" placeholder="Buscar número o código" aria-label="Buscar número o código">' : ''}
   <div class="lines">${availHtml}</div>
-  ${held.length ? `<h2 class="mt">Vendidos, por activar (${held.length})</h2><div class="lines">${held.map(s => `<details class="stock"><summary><span class="tx"><b>${esc(fmtPhone(s.config.phone))}</b><small>${esc(s.config.sale.client)} · lo vendió ${esc(users.displayName(s.config.sale.by))}</small></span>${chevron}</summary><div>${saleTicket(s, link)}
+  ${held.length ? `<h2 class="mt">Vendidos, por activar (${held.length})</h2><div class="lines">${held.map(s => `<details class="stock"><summary><span class="tx"><b>${esc(fmtPhone(s.config.phone))}</b><small>${esc(s.config.sale.client)} · lo vendió ${esc(users.displayName(s.config.sale.by))}</small></span>${chevron}</summary><div>${saleTicket(s)}
     <form method="post" action="/inventario/${s.id}/liberar" onsubmit="return confirm('¿Cancelar esta venta? El código actual deja de servir.')"><button class="danger">Cancelar venta</button></form></div></details>`).join('')}</div>` : ''}
   <details class="group"><summary><span class="ic">${icon('pagos')}</span><span class="tx"><b>Vendidos (${sold.length})</b><small>Clientes que ya activaron</small></span>${chevron}</summary><div class="cards pad">${soldHtml}</div></details>
   <script>(function(){var f=document.getElementById('find'),l=document.querySelectorAll('.stock');
@@ -1464,13 +1461,13 @@ const salesOf = u => [...sessions.values()].filter(s => s.config.sale?.by === u)
 const thisMonth = ms => localNow(ms).day.slice(0, 7) === localNow().day.slice(0, 7);
 const sellerOnly = (req, res, next) => req.isSeller ? next() : res.redirect(req.isAdmin ? '/inventario' : '/');
 app.get('/vender', sellerOnly, (req, res) => {
-  const mine = salesOf(req.user.username), held = mine.filter(inStock), stock = [...sessions.values()].filter(forSale).sort(byAge), link = baseUrl(req) + '/login';
+  const mine = salesOf(req.user.username), held = mine.filter(inStock), stock = [...sessions.values()].filter(forSale).sort(byAge);
   const formHtml = `<section><h2>Nueva venta</h2>${stock.length ? `<p><small>Registra la venta cuando ya te pagaron. Después te sale el código para el cliente.</small></p><form method="post" action="/vender">
     <label for="vn">Número</label><select id="vn" name="id">${stock.map(s => `<option value="${s.id}">${esc(fmtPhone(s.config.phone))} · ${s.config.activation.days ? s.config.activation.days + ' días' : 'sin vencimiento'}</option>`).join('')}</select>
     <label for="vc">Nombre del cliente</label><input id="vc" name="client" maxlength="60" required placeholder="Ana López">
     <label for="vp">WhatsApp del cliente (opcional)</label><input id="vp" name="phone" inputmode="tel" maxlength="20" placeholder="998 123 4567">
     <button>Registrar venta</button></form>` : `<div class="empty">${icon('inventario')}<p>No hay números disponibles.<br>Pídele más al administrador.</p></div>`}</section>`;
-  const heldHtml = held.length ? `<h2 class="mt">Falta que activen (${held.length})</h2><div class="lines">${held.map(s => `<details class="stock"${req.query.nuevo === s.id ? ' open' : ''}><summary><span class="tx"><b>${esc(s.config.sale.client)}</b><small>${esc(fmtPhone(s.config.phone))} · ${ago(s.config.sale.at)}</small></span>${chevron}</summary><div>${saleTicket(s, link)}
+  const heldHtml = held.length ? `<h2 class="mt">Falta que activen (${held.length})</h2><div class="lines">${held.map(s => `<details class="stock"${req.query.nuevo === s.id ? ' open' : ''}><summary><span class="tx"><b>${esc(s.config.sale.client)}</b><small>${esc(fmtPhone(s.config.phone))} · ${ago(s.config.sale.at)}</small></span>${chevron}</summary><div>${saleTicket(s)}
     <form method="post" action="/vender/${s.id}/cancelar" onsubmit="return confirm('¿Cancelar esta venta? El código deja de servir y el número vuelve al inventario.')"><button class="danger">Cancelar venta</button></form></div></details>`).join('')}</div><script>(function(){${COPY_JS}})();</script>` : '';
   res.send(page('Vender · Multi Bot', `${topBar(req)}
   <p class="brand">${BRAND}</p><h1>Vender</h1>
@@ -1519,7 +1516,7 @@ app.get('/vendedores', adminOnly, (req, res) => {
     <label for="u">Su teléfono (con eso entra)</label><input id="u" name="username" inputmode="tel" required placeholder="998 123 4567">
     <label for="p">Contraseña (mínimo 8 caracteres)</label><input id="p" name="password" type="password" minlength="8" autocomplete="new-password" required>
     <button>Agregar vendedor</button></form></section>`}
-  <p><small>Entran con su teléfono y su contraseña en ${esc(baseUrl(req))}/login</small></p>`));
+  <p><small>Abren la app y entran con su teléfono y su contraseña.</small></p>`));
 });
 app.post('/vendedores', adminOnly, (req, res) => {
   const stockPhone = stockByPhone(req.body.username);
