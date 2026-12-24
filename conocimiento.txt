@@ -46,7 +46,7 @@ contratar, quiero contratar, como empiezo, como contrato, quiero trabajar con us
 
 # --- Contacto ---
 correo, email, mail= 📧 cybersecurity@absolutedata.vip
-telefono, numero, celular, whatsapp, contacto= 📱 +52 984 397 4014 · 📧 cybersecurity@absolutedata.vip · 🌐 absolutedata.vip
+telefono, numero, celular, whatsapp, contacto= 📱 {numero_oficial} · 📧 cybersecurity@absolutedata.vip · 🌐 absolutedata.vip
 
 # --- Link / sitio (frases específicas, nunca "web" solo) ---
 cual es tu pagina, tu sitio oficial, pagina oficial, link de tu pagina, donde los veo, su portafolio, mandame tu pagina= 🌐 absolutedata.vip — ahí ves todo lo que hacemos.

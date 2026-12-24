@@ -183,6 +183,7 @@ html::after{background:#000000C0}
 .mt svg{flex:none;width:36px;height:36px;stroke:url(#neon);stroke-width:1.8}.mt.big{font-size:23px;margin-top:28px}
 .video{display:block;width:100%;max-height:70vh;border-radius:14px;background:#000}progress{display:block;width:100%;height:10px;margin:14px 0 0;accent-color:var(--sky)}
 .stock summary .badge{margin-top:5px}
+p.official{margin:12px 0 0;color:var(--ok)}button.official{width:100%}
 .stock>div .btn{display:flex;align-items:center;justify-content:center}
 .me{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:14px 0 6px}.me h1{font-size:44px;margin:0 0 10px}
 .pill{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:5px 15px 5px 11px;border:1.5px solid #2A5140;border-radius:20px;background:#0B1512;font-size:15px}

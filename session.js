@@ -31,6 +31,7 @@ function kbForFiles(names) {
   return KB_CACHE.get(key);
 }
 
+const KB_PHONE = '+52 984 397 4014';   // si todavía no se elige número oficial
 const DAY = 24 * 60 * 60 * 1000;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const digits = s => String(s || '').replace(/\D/g, '');
@@ -631,7 +632,9 @@ class Session {
   knowledge() {
     const f = String(this.config.knowledgeFile || '').trim();
     if (f) return kbForFiles(f.split(','));
-    return this.usesGeneral ? kbGeneral() : [];
+    if (!this.usesGeneral) return [];
+    const d = digits(Session.officialPhone()).slice(-10), phone = d.length === 10 ? `+52 ${d.slice(0, 3)} ${d.slice(3, 6)} ${d.slice(6)}` : KB_PHONE;
+    return kbGeneral().map(r => r.reply.includes('{numero_oficial}') ? { ...r, reply: r.reply.split('{numero_oficial}').join(phone) } : r);
   }
   // Protegido si está en "Números protegidos" (por teléfono) o si es administrador del grupo.
   isProtected(groupJid, ...ids) {
@@ -1409,5 +1412,6 @@ class Session {
 
 // index.js lo reemplaza: dice si alguna de esas claves es otro número conectado al panel.
 Session.isBot = () => false;
+Session.officialPhone = () => '';
 
 module.exports = { Session, DAY, localNow, contactKey };

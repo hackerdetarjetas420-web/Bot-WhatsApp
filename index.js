@@ -245,7 +245,11 @@ startTelegramBridge(async ({ text }) => {
 // ---- Vigilancia: rentas por vencer, números caídos y resumen semanal ----
 Session.isBot = keys => [...sessions.values()].some(s => !inStock(s) && s.config.phone && keys.includes(contactKey(s.config.phone)));
 // Los avisos salen de un número PROPIO del admin, nunca del de un cliente.
-const adminSender = except => [...sessions.values()].find(s => s !== except && s.isConnected && s.rentalOk && !s.config.owner && s.usesGeneral);
+// Si hay un número oficial conectado, salen de ese.
+const isOfficial = s => Boolean(s.config.official) && !s.config.owner && !s.config.activation;
+const officialLine = () => [...sessions.values()].find(isOfficial);
+Session.officialPhone = () => officialLine()?.config.phone || '';
+const adminSender = except => { const ok = s => s !== except && s.isConnected && s.rentalOk && !s.config.owner && s.usesGeneral, o = officialLine(); return o && ok(o) ? o : [...sessions.values()].find(ok); };
 async function sendFromAdmin(to, text, except) {
   const d = digits(to), phone = d.length === 10 ? '52' + d : d;
   const from = phone && adminSender(except);
@@ -387,7 +391,7 @@ app.get('/', (req, res) => {
   const lines = [...list].sort((a, b) => order[lineState(a)[0]] - order[lineState(b)[0]]).map(s => {
     const [cls, text] = lineState(s), rent = rentalState(s), phone = s.config.phone ? showPhone(s.config.phone) : '';
     const sub = [users.phoneKey(phone) !== users.phoneKey(s.label) ? phone : '', s.config.client || (req.isAdmin && s.config.owner ? users.displayName(s.config.owner) : '')].filter(x => x && x !== s.label).join(', ');
-    return `<a class="line" href="/s/${s.id}" data-q="${esc([s.label, s.config.phone, s.config.client, s.config.owner].join(' ').toLowerCase())}">${signal(cls)}<span class="tx"><b>${esc(s.label)}</b><small>${esc(sub || (req.isAdmin ? 'Sin cliente' : 'Toca para abrir'))}</small><span class="st"><span class="badge ${cls}">${esc(text)}</span><span class="badge ${rent[0]}">${esc(rent[1])}</span></span></span>${chevron}</a>`; }).join('');
+    return `<a class="line" href="/s/${s.id}" data-q="${esc([s.label, s.config.phone, s.config.client, s.config.owner].join(' ').toLowerCase())}">${signal(cls)}<span class="tx"><b>${esc(s.label)}</b><small>${esc(sub || (req.isAdmin ? 'Sin cliente' : 'Toca para abrir'))}</small><span class="st"><span class="badge ${cls}">${esc(text)}</span><span class="badge ${rent[0]}">${esc(rent[1])}</span>${isOfficial(s) ? '<span class="badge ok">Oficial</span>' : ''}</span></span>${chevron}</a>`; }).join('');
   const mineable = req.isAdmin ? list.filter(s => s.isConnected && !s.config.owner && !s.usesGeneral).slice(0, 3) : [];
   const withPend = list.filter(s => s.pending.length);
   const pend = list.reduce((n, s) => n + s.pending.length, 0);
@@ -791,10 +795,13 @@ app.get('/s/:id', (req, res) => {
   ${req.query.ok ? '<p role="status">✅ Guardado.</p>' : ''}${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
   ${view.html()}`, ver === 'conexion' && waiting ? 20 : 0));
   const tile = k => { const v = VIEWS[k]; const n = k === 'pendientes' ? s.pending.length : k === 'agenda' ? s.bookings.filter(x => x.status === 'nuevo').length : 0; return tileLink(v.href || `/s/${s.id}?ver=${k}`, k, v.name, v.info(), n); };
+  // Número oficial: el que atiende al público. Al elegirlo, los otros números del admin dejan de contestar.
+  const officialBox = !A || c.owner || c.activation ? '' : isOfficial(s) ? '<p class="pill official">' + icon('corona') + 'Número oficial</p>'
+    : s.isConnected ? `<form method="post" action="/s/${s.id}/oficial" onsubmit="return confirm('¿Que este sea el número oficial? Se enciende aquí y tus otros números dejan de contestar solos.')"><button class="ghost official">Hacerlo el número oficial</button></form>` : '';
   const tiles = (keys, label) => `<nav class="tiles" aria-label="${label}">${keys.map(tile).join('')}</nav>`;
   const power = `<form method="post" action="/s/${s.id}/encender" class="power ${c.autoReplyEnabled ? 'on' : ''}"><div><b>${c.autoReplyEnabled ? 'Bot encendido' : 'Bot apagado'}</b><small>${!c.autoReplyEnabled ? 'No le contesta a nadie' : s.isConnected && s.rentalOk ? 'Les contesta a tus clientes' : 'Contestará cuando el número esté listo'}</small></div><input type="hidden" name="on" value="${c.autoReplyEnabled ? '' : '1'}"><button class="${c.autoReplyEnabled ? 'ghost' : ''}">${c.autoReplyEnabled ? 'Apagar' : 'Encender'}</button></form>`;
   const menu = inStock(s) ? tiles(['renta', 'eliminar'], 'Este número')
-    : power + tiles(MAIN, 'Lo principal') + `<h2 class="mt">Más opciones</h2>` + GROUPS.map(([ic, t, d, keys]) => { const rest = keys.filter(k => !MAIN.includes(k)); return `<details class="group"><summary><span class="ic">${icon(ic)}</span><span class="tx"><b>${t}</b><small>${d}</small></span>${chevron}</summary>${tiles(rest, t)}</details>`; }).join('');
+    : officialBox + power + tiles(MAIN, 'Lo principal') + `<h2 class="mt">Más opciones</h2>` + GROUPS.map(([ic, t, d, keys]) => { const rest = keys.filter(k => !MAIN.includes(k)); return `<details class="group"><summary><span class="ic">${icon(ic)}</span><span class="tx"><b>${t}</b><small>${d}</small></span>${chevron}</summary>${tiles(rest, t)}</details>`; }).join('');
   res.send(page(s.label, `${topBar(req)}
   <a class="back" href="/">${backIcon}${A ? 'Todos los números' : 'Mis números'}</a>
   <div class="line-head">${signal(lineState(s)[0])}<div><h1>${esc(s.label)}</h1>${connBadge(s)}${rentalBadge(s)}</div></div>
@@ -804,6 +811,17 @@ app.get('/s/:id', (req, res) => {
   ${!s.rentalOk ? `<p role="status">⏸️ Este número está ${c.active ? 'vencido' : 'pausado'}: no contesta, no envía avisos, no modera y no manda mensajes a contactos. Sigue conectado para que al renovar funcione al instante.</p>` : ''}
   ${A || inStock(s) ? '' : payButton()}
   ${menu}`));
+});
+app.post('/s/:id/oficial', adminOnly, (req, res) => {
+  const s = get(req, res); if (!s) return;
+  if (s.config.owner || s.config.activation || !s.isConnected) return res.redirect('/s/' + s.id);
+  for (const o of sessions.values()) {
+    if (o === s || o.config.owner || o.config.activation || !(o.config.official || o.config.autoReplyEnabled)) continue;
+    delete o.config.official; o.config.autoReplyEnabled = false; o.save(); o.log('Bot apagado: ahora el número oficial es ' + s.label + '.');
+  }
+  Object.assign(s.config, { official: true, autoReplyEnabled: true, useGeneralKnowledge: 'si' }); s.save();
+  s.log('Ahora es el número oficial.');
+  res.redirect('/s/' + s.id);
 });
 // Prender o apagar las respuestas del bot sin tocar nada más.
 app.post('/s/:id/encender', (req, res) => {
