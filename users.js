@@ -44,20 +44,24 @@ const normalize = u => looksLikePhone(u) ? phoneKey(u) : String(u || '').trim().
 
 // ---- Gestión de clientes (solo el admin) ----
 function list() {
-  return Object.entries(users).map(([username, u]) => ({ username, name: u.name || '', active: u.active !== false, createdAt: u.createdAt || 0 }))
+  return Object.entries(users).map(([username, u]) => ({ username, name: u.name || '', active: u.active !== false, seller: u.seller === true, createdAt: u.createdAt || 0 }))
     .sort((a, b) => a.username.localeCompare(b.username));
 }
 function exists(username) { return Object.prototype.hasOwnProperty.call(users, normalize(username)); }
 function validatePassword(p) { return String(p || '').length >= 8 ? null : 'La contraseña debe tener al menos 8 caracteres.'; }
 
-function create(username, password, name) {
+// Vendedores: venden números del inventario y ven solo sus ventas. Nunca son admin.
+const MAX_SELLERS = 5;
+const isSeller = username => users[normalize(username)]?.seller === true;
+function create(username, password, name, { seller = false } = {}) {
   const u = normalize(username);
   if (!USERNAME_RE.test(u)) return { error: 'Usuario inválido: de 3 a 32 caracteres (letras, números, punto, guion) o un número de teléfono.' };
   if (u === 'admin') return { error: '"admin" está reservado para ti.' };
   if (exists(u)) return { error: 'Ese usuario ya existe.' };
+  if (seller && list().filter(x => x.seller).length >= MAX_SELLERS) return { error: `Ya tienes ${MAX_SELLERS} vendedores. Borra uno para agregar otro.` };
   const bad = validatePassword(password); if (bad) return { error: bad };
   const salt = crypto.randomBytes(16).toString('hex');
-  users[u] = { name: String(name || '').trim().slice(0, 60), salt, hash: hashPass(password, salt), ver: 1, active: true, createdAt: Date.now() };
+  users[u] = { name: String(name || '').trim().slice(0, 60), salt, hash: hashPass(password, salt), ver: 1, active: true, createdAt: Date.now(), ...(seller ? { seller: true } : {}) };
   save();
   return { ok: true, username: u };
 }
@@ -92,7 +96,7 @@ function checkLogin(username, password) {
   const u = users[name];
   if (!u) { hashPass(password, 'x'.repeat(32)); return null; }   // mismo tiempo de respuesta exista o no
   if (u.active === false) return null;
-  return safeEq(hashPass(password, u.salt), u.hash) ? { username: name, role: 'client' } : null;
+  return safeEq(hashPass(password, u.salt), u.hash) ? { username: name, role: u.seller ? 'seller' : 'client' } : null;
 }
 
 // Versión de sesión: si cambia (nueva contraseña, cuenta desactivada), la cookie deja de valer.
@@ -117,7 +121,7 @@ function readToken(token) {
   const username = Buffer.from(userB64, 'base64url').toString();
   const current = sessionVersion(username);
   if (!current || current !== ver) return null;
-  return { username, role: username === 'admin' ? 'admin' : 'client' };
+  return { username, role: username === 'admin' ? 'admin' : isSeller(username) ? 'seller' : 'client' };
 }
 
 function parseCookies(header) {
@@ -151,7 +155,7 @@ function noteFailure(ip) {
 function clearFailures(ip) { fails.delete(ip); }
 
 module.exports = {
-  init, list, exists, phoneKey, looksLikePhone, userCount: () => Object.keys(users).length, create, setPassword, update, remove, displayName,
+  init, list, exists, phoneKey, looksLikePhone, userCount: () => list().filter(x => !x.seller).length, sellerCount: () => list().filter(x => x.seller).length, isSeller, MAX_SELLERS, create, setPassword, update, remove, displayName,
   checkLogin, userFromRequest, setSessionCookie, clearSessionCookie,
   tooManyAttempts, noteFailure, clearFailures
 };

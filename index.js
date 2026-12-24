@@ -193,6 +193,9 @@ app.use((req, res, next) => {
   if (!user) return req.method === 'GET' ? res.redirect('/login') : res.status(401).send('Tu sesión expiró. <a href="/login">Entra de nuevo</a>.');
   req.user = user;
   req.isAdmin = user.role === 'admin';
+  req.isSeller = user.role === 'seller';
+  // El vendedor solo entra a lo suyo: todo lo que no esté en esta lista queda cerrado.
+  if (req.isSeller && !/^\/(vender(\/.*)?|mas|cuenta|tutorial(\/video)?|sugerencias)$/.test(req.path)) return req.method === 'GET' && req.path === '/' ? res.redirect('/vender') : res.status(403).send('Tu cuenta de vendedor no tiene acceso a esta parte. <a href="/vender">Volver</a>');
   next();
 });
 const adminOnly = (req, res, next) => req.isAdmin ? next() : res.status(403).send('Solo el administrador puede hacer esto.');
@@ -325,13 +328,14 @@ const get = (req, res) => {
   if (!s || !canSee(req, s)) { res.status(404).send('No existe ese número.'); return null; }
   return s;
 };
-const ownerOptions = selected => `<option value="">— Solo yo (admin) —</option>` + users.list().map(u =>
+const ownerOptions = selected => `<option value="">— Solo yo (admin) —</option>` + users.list().filter(u => !u.seller).map(u =>
   `<option value="${esc(u.username)}" ${selected === u.username ? 'selected' : ''}>${esc(u.name ? u.name + ' (' + u.username + ')' : u.username)}${u.active ? '' : ' · desactivado'}</option>`).join('');
 const selectStyle = '';
 const topBar = req => {
   const at = req.path || '/', n = req.isAdmin ? solicitudes.openCount() : solicitudes.unseen(req.user.username);
   const tabs = req.isAdmin
     ? [['/', 'lineas', 'Números'], ['/solicitudes', 'solicitudes', 'Solicitudes', n], ['/inventario', 'inventario', 'Inventario'], ['/mas', 'mas', 'Más']]
+    : req.isSeller ? [['/vender', 'inventario', 'Vender'], ['/vender/clientes', 'grupos', 'Mis clientes'], ['/tutorial', 'tutorial', 'Tutorial'], ['/mas', 'mas', 'Más']]
     : [['/', 'lineas', 'Mis números'], ['/asistente', 'asistente', 'Asistente'], ['/ayuda', 'ayuda', 'Ayuda', n], ['/mas', 'mas', 'Más']];
   const current = tabs.find(([h]) => h === at)?.[0] || (at.startsWith('/s/') ? '/' : '/mas');
   return `<nav class="bar" aria-label="Principal">${tabs.map(([h, ic, t, c]) => `<a href="${h}"${h === current ? ' class="on" aria-current="page"' : ''}>${icon(ic)}${t}${c ? `<span class="count">${c}</span>` : ''}</a>`).join('')}</nav>`;
@@ -445,13 +449,13 @@ app.get('/pendientes', (req, res) => {
 app.post('/s/:id/mio', adminOnly, (req, res) => { const s = get(req, res); if (!s) return; if (!s.config.owner) { s.config.useGeneralKnowledge = 'si'; s.save(); s.log('Marcado como número tuyo: ya usa tus respuestas y lo de Absolute IA.'); } res.redirect('/'); });
 app.get('/mas', (req, res) => res.send(page('Más · Multi Bot', `${topBar(req)}
   <div class="me"><div><h1>Más</h1><span class="pill">${icon(req.isAdmin ? 'moderacion' : 'persona')}Entraste como ${esc(req.isAdmin ? 'admin' : showPhone(users.displayName(req.user.username)))}</span></div>${EMBLEM}</div>
-  ${req.isAdmin ? `<h2 class="mt big">${icon('configurar')}Negocio</h2><div class="tiles">${tileLink('/pagos', 'pagos', 'Pagos', pagos.link() ? 'Botón Pagar activo' : 'Falta tu enlace de cobro')}${tileLink('/usuarios', 'grupos', 'Usuarios', users.userCount() + ' con acceso')}</div>
-  <h2 class="mt big">${icon('ayuda')}Ayuda</h2><div class="tiles">${tileLink('/tutorial', 'tutorial', 'Tutorial', tutorial.info() ? 'Mira cómo se usa' : req.isAdmin ? 'Falta subir el video' : 'Muy pronto')}${tileLink('/sugerencias', 'sugerencias', 'Sugerencias', req.isAdmin ? 'Ideas para mejorar la app' : 'Dinos qué te gustaría', req.isAdmin ? solicitudes.ideas().filter(x => !x.done).length : 0)}${tileLink('/asistente', 'asistente', 'Asistente', 'Te enseña a usar la app')}</div>
+  ${req.isAdmin ? `<h2 class="mt big">${icon('configurar')}Negocio</h2><div class="tiles">${tileLink('/pagos', 'pagos', 'Pagos', pagos.link() ? 'Botón Pagar activo' : 'Falta tu enlace de cobro')}${tileLink('/vendedores', 'persona', 'Vendedores', users.sellerCount() + ' de ' + users.MAX_SELLERS)}${tileLink('/usuarios', 'grupos', 'Usuarios', users.userCount() + ' con acceso')}</div>
+  <h2 class="mt big">${icon('ayuda')}Ayuda</h2><div class="tiles">${tileLink('/tutorial', 'tutorial', 'Tutorial', tutorial.info() ? 'Mira cómo se usa' : req.isAdmin ? 'Falta subir el video' : 'Muy pronto')}${tileLink('/sugerencias', 'sugerencias', 'Sugerencias', req.isAdmin ? 'Ideas para mejorar la app' : 'Dinos qué te gustaría', req.isAdmin ? solicitudes.ideas().filter(x => !x.done).length : 0)}${req.isSeller ? '' : tileLink('/asistente', 'asistente', 'Asistente', 'Te enseña a usar la app')}</div>
   <h2 class="mt big">${icon('ajustes')}Sistema</h2><div class="tiles">${tileLink('/?ver=telegram', 'telegram', 'Telegram', tgUser.status())}${tileLink('/respaldo', 'respaldo', 'Respaldo', 'Descargar o restaurar tus datos')}${tileLink('/limpiar', 'eliminar', 'Borrar números sin vincular', unlinked().length + ' sin WhatsApp')}${tileLink('/cuenta', 'clave', 'Mi contraseña', 'Cambiar tu contraseña')}</div>`
-    : `<div class="tiles">${tileLink('/activar', 'agregar', 'Activar otro número', 'Con el código que te dieron')}${tileLink('/cuenta', 'clave', 'Mi contraseña', 'Cambiar tu contraseña')}</div><h2 class="mt big">${icon('ayuda')}Ayuda</h2><div class="tiles">${tileLink('/tutorial', 'tutorial', 'Tutorial', tutorial.info() ? 'Mira cómo se usa' : req.isAdmin ? 'Falta subir el video' : 'Muy pronto')}${tileLink('/sugerencias', 'sugerencias', 'Sugerencias', req.isAdmin ? 'Ideas para mejorar la app' : 'Dinos qué te gustaría', req.isAdmin ? solicitudes.ideas().filter(x => !x.done).length : 0)}</div>`}
+    : `<div class="tiles">${req.isSeller ? '' : tileLink('/activar', 'agregar', 'Activar otro número', 'Con el código que te dieron')}${tileLink('/cuenta', 'clave', 'Mi contraseña', 'Cambiar tu contraseña')}</div><h2 class="mt big">${icon('ayuda')}Ayuda</h2><div class="tiles">${tileLink('/tutorial', 'tutorial', 'Tutorial', tutorial.info() ? 'Mira cómo se usa' : req.isAdmin ? 'Falta subir el video' : 'Muy pronto')}${tileLink('/sugerencias', 'sugerencias', 'Sugerencias', req.isAdmin ? 'Ideas para mejorar la app' : 'Dinos qué te gustaría', req.isAdmin ? solicitudes.ideas().filter(x => !x.done).length : 0)}</div>`}
   <form method="post" action="/logout" style="margin-top:8px"><button class="ghost">Cerrar sesión</button></form>`)));
 
-const cleanOwner = v => { const u = String(v || '').trim().toLowerCase(); return users.exists(u) ? u : ''; };
+const cleanOwner = v => { const u = String(v || '').trim().toLowerCase(); return users.exists(u) && !users.isSeller(u) ? u : ''; };
 
 app.post('/sessions', adminOnly, (req, res) => {
   const id = crypto.randomBytes(4).toString('hex');
@@ -1067,7 +1071,7 @@ app.get('/tutorial', (req, res) => {
     <button type="button" id="tb">Subir video</button>${v ? `<form method="post" action="/tutorial/borrar" onsubmit="return confirm('¿Quitar el video?')" style="margin-top:12px"><button class="danger">Quitar video</button></form>` : ''}</section>
   <script>(function(){var f=document.getElementById('tf'),b=document.getElementById('tb'),m=document.getElementById('tm'),p=document.getElementById('tp');b.addEventListener('click',function(){var x=f.files[0];if(!x){m.textContent='Elige el video.';return;}if(x.size>157286400){m.textContent='Pesa más de 150 MB. Usa uno más corto.';return;}
     var t=x.type||({mp4:'video/mp4',mov:'video/quicktime',webm:'video/webm'})[x.name.split('.').pop().toLowerCase()]||'',q=new XMLHttpRequest();b.disabled=true;p.hidden=false;m.textContent='Subiendo… no cierres esta pantalla.';q.open('POST','/tutorial');q.setRequestHeader('Content-Type',t||'application/octet-stream');
-    q.upload.onprogress=function(e){if(e.lengthComputable)p.value=e.loaded/e.total*100;};q.onload=function(){if(q.status===200)location.href='/tutorial?msg='+encodeURIComponent(q.responseText);else{m.textContent=q.responseText;b.disabled=false;p.hidden=true;}};q.onerror=function(){m.textContent='Se cortó la conexión. Inténtalo otra vez.';b.disabled=false;p.hidden=true;};q.send(x);});})();</script>` : `<p>¿Te quedó una duda? <a href="/asistente">Pregúntale al Asistente</a>.</p>`}`));
+    q.upload.onprogress=function(e){if(e.lengthComputable)p.value=e.loaded/e.total*100;};q.onload=function(){if(q.status===200)location.href='/tutorial?msg='+encodeURIComponent(q.responseText);else{m.textContent=q.responseText;b.disabled=false;p.hidden=true;}};q.onerror=function(){m.textContent='Se cortó la conexión. Inténtalo otra vez.';b.disabled=false;p.hidden=true;};q.send(x);});})();</script>` : req.isSeller ? '' : `<p>¿Te quedó una duda? <a href="/asistente">Pregúntale al Asistente</a>.</p>`}`));
 });
 app.get('/tutorial/video', (req, res) => tutorial.send(req, res));
 app.post('/tutorial', adminOnly, (req, res) => tutorial.save(req, (code, text) => { if (!res.headersSent) res.status(code).send(text); }));
@@ -1358,17 +1362,26 @@ app.post('/s/:id/cerebro/:bid/olvidar', adminOnly, async (req, res) => { const s
 
 // ---- Inventario de eSIMs con código de acceso (solo admin) ----
 const fmtPhone = p => { const d = users.phoneKey(p); return d.length === 10 ? `${d.slice(0, 3)} ${d.slice(3, 6)} ${d.slice(6)}` : d; };
-// La dirección de Render no se le enseña al cliente: se usa la tuya (PUBLIC_URL la cambia).
-const PUBLIC_URL = (process.env.PUBLIC_URL || 'https://asistente.absolutedata.vip').trim().replace(/\/+$/, '');
-const baseUrl = req => /\.onrender\.com$/i.test(req.headers.host || '') ? PUBLIC_URL : `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}`;
+// Dirección que se le manda al cliente: la misma con la que tú entras. Con PUBLIC_URL (Render → Environment) se fija otra.
+const PUBLIC_URL = (process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
+const baseUrl = req => PUBLIC_URL || `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}`;
+const ticketOf = (s, link) => `Número: ${fmtPhone(s.config.phone)}\nCódigo de activación: ${s.config.activation.code}\nEntra aquí: ${link}`;
+const COPY_JS = `document.addEventListener('click',function(e){var b=e.target.closest('.copy');if(!b)return;var ok=function(){b.textContent='Copiado';setTimeout(function(){b.textContent='Copiar para mandar al cliente';},2000);};
+      var old=function(){var a=document.createElement('textarea');a.value=b.dataset.t;document.body.appendChild(a);a.select();var y=document.execCommand('copy');a.remove();if(y)ok();else b.textContent='Mantén presionado el texto para copiarlo';};
+      if(navigator.clipboard)navigator.clipboard.writeText(b.dataset.t).then(ok,old);else old();});`;
+// Venta: config.sale = { by, client, phone, at }. Apartado = vendido pero el cliente todavía no activa.
+const isHeld = s => inStock(s) && Boolean(s.config.sale), forSale = s => inStock(s) && !s.config.sale;
+const byAge = (a, b) => a.config.activation.createdAt - b.config.activation.createdAt;
+const saleTicket = (s, link) => { const t = ticketOf(s, link), p = s.config.sale?.phone; return `<div class="log">${esc(t)}</div><button type="button" class="copy" data-t="${esc(t)}">Copiar para mandar al cliente</button>${p ? `<a class="btn ghost" style="margin-top:12px;width:100%" href="${esc(waLink(p, t))}" target="_blank" rel="noopener">Mandar por WhatsApp</a>` : ''}`; };
+function releaseSale(s) { delete s.config.sale; s.config.client = ''; s.config.activation.code = newCode(); s.save(); }
 app.get('/inventario', adminOnly, (req, res) => {
   const msg = req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : '';
   const all = [...sessions.values()].filter(s => s.config.activation);
-  const avail = all.filter(inStock).sort((a, b) => a.config.activation.createdAt - b.config.activation.createdAt);
+  const avail = all.filter(forSale).sort(byAge), held = all.filter(isHeld).sort((a, b) => b.config.sale.at - a.config.sale.at);
   const sold = all.filter(s => !inStock(s)).sort((a, b) => b.config.activation.usedAt - a.config.activation.usedAt);
   const link = baseUrl(req) + '/login';
   const availHtml = avail.map(s => { const a = s.config.activation;
-    const ticket = `Número: ${fmtPhone(s.config.phone)}\nCódigo de activación: ${a.code}\nEntra aquí: ${link}`;
+    const ticket = ticketOf(s, link);
     return `<details class="stock" data-q="${esc((digits(s.config.phone) + ' ' + a.code).toLowerCase())}">
       <summary><span class="tx"><b>${esc(fmtPhone(s.config.phone))}</b><small>${a.days ? a.days + ' días de renta' : 'Sin vencimiento'}</small></span><span class="code">${esc(a.code)}</span>${chevron}</summary>
       <div><div class="log">${esc(ticket)}</div><button type="button" class="copy" data-t="${esc(ticket)}">Copiar para mandar al cliente</button>
@@ -1377,7 +1390,7 @@ app.get('/inventario', adminOnly, (req, res) => {
     </details>`; }).join('') || `<div class="empty">${icon('inventario')}<p>No hay números disponibles.<br>Toca “Agregar números”.</p></div>`;
   const soldHtml = sold.map(s => `<a class="card" href="/s/${s.id}">
       <h3>${esc(fmtPhone(s.config.phone) || s.label)}</h3>
-      <p>Cliente: <b>${esc(s.config.client || s.config.owner || '—')}</b>${s.config.owner ? ' · usuario ' + esc(s.config.owner) : ''}</p>
+      <p>Cliente: <b>${esc(s.config.client || s.config.owner || '—')}</b>${s.config.owner ? ' · usuario ' + esc(s.config.owner) : ''}${s.config.sale ? '<br><small>Vendido por ' + esc(users.displayName(s.config.sale.by)) + '</small>' : ''}</p>
       <p><small>Activado ${new Date(s.config.activation.usedAt).toLocaleDateString('es-MX', { timeZone: 'America/Cancun', day: 'numeric', month: 'short', year: 'numeric' })} · Vence: ${fmtDate(s.config.expiresAt)}</small></p>
       <p>${connBadge(s)} ${rentalBadge(s)}</p>
     </a>`).join('') || '<p><small>Todavía no has vendido ninguno.</small></p>';
@@ -1398,12 +1411,12 @@ app.get('/inventario', adminOnly, (req, res) => {
   <h2 class="mt">Por vender (${avail.length})</h2>
   ${avail.length > 6 ? '<input class="find" id="find" type="search" placeholder="Buscar número o código" aria-label="Buscar número o código">' : ''}
   <div class="lines">${availHtml}</div>
+  ${held.length ? `<h2 class="mt">Vendidos, por activar (${held.length})</h2><div class="lines">${held.map(s => `<details class="stock"><summary><span class="tx"><b>${esc(fmtPhone(s.config.phone))}</b><small>${esc(s.config.sale.client)} · lo vendió ${esc(users.displayName(s.config.sale.by))}</small></span>${chevron}</summary><div>${saleTicket(s, link)}
+    <form method="post" action="/inventario/${s.id}/liberar" onsubmit="return confirm('¿Cancelar esta venta? El código actual deja de servir.')"><button class="danger">Cancelar venta</button></form></div></details>`).join('')}</div>` : ''}
   <details class="group"><summary><span class="ic">${icon('pagos')}</span><span class="tx"><b>Vendidos (${sold.length})</b><small>Clientes que ya activaron</small></span>${chevron}</summary><div class="cards pad">${soldHtml}</div></details>
   <script>(function(){var f=document.getElementById('find'),l=document.querySelectorAll('.stock');
     if(f)f.addEventListener('input',function(){var q=f.value.toLowerCase().trim(),d=q.replace(/\\D/g,'');l.forEach(function(x){var t=x.dataset.q;x.hidden=!(t.indexOf(q)>-1||(d.length>2&&d.length===q.replace(/[\\s-]/g,'').length&&t.indexOf(d)>-1));});});
-    document.addEventListener('click',function(e){var b=e.target.closest('.copy');if(!b)return;var ok=function(){b.textContent='Copiado';setTimeout(function(){b.textContent='Copiar para mandar al cliente';},2000);};
-      var old=function(){var a=document.createElement('textarea');a.value=b.dataset.t;document.body.appendChild(a);a.select();var y=document.execCommand('copy');a.remove();if(y)ok();else b.textContent='Mantén presionado el texto para copiarlo';};
-      if(navigator.clipboard)navigator.clipboard.writeText(b.dataset.t).then(ok,old);else old();});})();</script>`));
+    ${COPY_JS}})();</script>`));
 });
 const backToInv = (res, msg) => res.redirect('/inventario?msg=' + encodeURIComponent(msg));
 app.post('/inventario', adminOnly, (req, res) => {
@@ -1433,6 +1446,11 @@ app.post('/inventario/:id/codigo', adminOnly, (req, res) => {
   s.config.activation.code = newCode(); s.save();
   backToInv(res, `Nuevo código para ${fmtPhone(s.config.phone)}: ${s.config.activation.code}. El anterior ya no sirve.`);
 });
+app.post('/inventario/:id/liberar', adminOnly, (req, res) => {
+  const s = stockItem(req, res); if (!s) return;
+  if (s.config.sale) releaseSale(s);
+  backToInv(res, `${fmtPhone(s.config.phone)} volvió a estar a la venta con un código nuevo.`);
+});
 app.post('/inventario/:id/quitar', adminOnly, (req, res) => {
   const s = stockItem(req, res); if (!s) return;
   s.stopped = true; s.deleted = true;
@@ -1441,12 +1459,80 @@ app.post('/inventario/:id/quitar', adminOnly, (req, res) => {
   backToInv(res, `${fmtPhone(s.config.phone)} quitado del inventario.`);
 });
 
+// ---- Vendedores: cada uno vende del inventario y ve solo sus ventas ----
+const salesOf = u => [...sessions.values()].filter(s => s.config.sale?.by === u).sort((a, b) => b.config.sale.at - a.config.sale.at);
+const thisMonth = ms => localNow(ms).day.slice(0, 7) === localNow().day.slice(0, 7);
+const sellerOnly = (req, res, next) => req.isSeller ? next() : res.redirect(req.isAdmin ? '/inventario' : '/');
+app.get('/vender', sellerOnly, (req, res) => {
+  const mine = salesOf(req.user.username), held = mine.filter(inStock), stock = [...sessions.values()].filter(forSale).sort(byAge), link = baseUrl(req) + '/login';
+  const formHtml = `<section><h2>Nueva venta</h2>${stock.length ? `<p><small>Registra la venta cuando ya te pagaron. Después te sale el código para el cliente.</small></p><form method="post" action="/vender">
+    <label for="vn">Número</label><select id="vn" name="id">${stock.map(s => `<option value="${s.id}">${esc(fmtPhone(s.config.phone))} · ${s.config.activation.days ? s.config.activation.days + ' días' : 'sin vencimiento'}</option>`).join('')}</select>
+    <label for="vc">Nombre del cliente</label><input id="vc" name="client" maxlength="60" required placeholder="Ana López">
+    <label for="vp">WhatsApp del cliente (opcional)</label><input id="vp" name="phone" inputmode="tel" maxlength="20" placeholder="998 123 4567">
+    <button>Registrar venta</button></form>` : `<div class="empty">${icon('inventario')}<p>No hay números disponibles.<br>Pídele más al administrador.</p></div>`}</section>`;
+  const heldHtml = held.length ? `<h2 class="mt">Falta que activen (${held.length})</h2><div class="lines">${held.map(s => `<details class="stock"${req.query.nuevo === s.id ? ' open' : ''}><summary><span class="tx"><b>${esc(s.config.sale.client)}</b><small>${esc(fmtPhone(s.config.phone))} · ${ago(s.config.sale.at)}</small></span>${chevron}</summary><div>${saleTicket(s, link)}
+    <form method="post" action="/vender/${s.id}/cancelar" onsubmit="return confirm('¿Cancelar esta venta? El código deja de servir y el número vuelve al inventario.')"><button class="danger">Cancelar venta</button></form></div></details>`).join('')}</div><script>(function(){${COPY_JS}})();</script>` : '';
+  res.send(page('Vender · Multi Bot', `${topBar(req)}
+  <p class="brand">${BRAND}</p><h1>Vender</h1>
+  ${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
+  <ul class="sum"><li><b>${stock.length}</b>Disponibles</li><li class="${held.length ? 'warn' : ''}"><b>${held.length}</b>Por activar</li><li class="ok"><b>${mine.filter(s => thisMonth(s.config.sale.at)).length}</b>Ventas del mes</li></ul>
+  ${req.query.nuevo ? heldHtml + formHtml : formHtml + heldHtml}`));
+});
+app.post('/vender', sellerOnly, (req, res) => {
+  const back = (m, id) => res.redirect('/vender?msg=' + encodeURIComponent(m) + (id ? '&nuevo=' + id : ''));
+  const s = sessions.get(String(req.body.id || '')), client = String(req.body.client || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  if (!client) return back('Escribe el nombre del cliente.');
+  if (!s || !forSale(s)) return back('Ese número ya se vendió. Elige otro.');
+  let phone = digits(req.body.phone); if (phone.length === 10) phone = '52' + phone;
+  if (phone && (phone.length < 11 || phone.length > 15)) return back('El WhatsApp del cliente no parece válido. Revísalo o déjalo vacío.');
+  s.config.sale = { by: req.user.username, client, phone, at: Date.now() }; s.config.client = client; s.save();
+  s.log(`Vendido por ${req.user.username} a ${client}.`);
+  sendFromAdmin(supportPhone(), `💰 ${users.displayName(req.user.username)} vendió el ${fmtPhone(s.config.phone)} a ${client}.`).catch(() => {});
+  back('Venta registrada. Mándale este texto a tu cliente.', s.id);
+});
+app.post('/vender/:id/cancelar', sellerOnly, (req, res) => {
+  const s = sessions.get(req.params.id);
+  if (!s || !isHeld(s) || s.config.sale.by !== req.user.username) return res.redirect('/vender?msg=' + encodeURIComponent('Esa venta ya no se puede cancelar.'));
+  s.log(`Venta cancelada por ${req.user.username}.`); releaseSale(s);
+  res.redirect('/vender?msg=' + encodeURIComponent('Venta cancelada. El número volvió al inventario.'));
+});
+app.get('/vender/clientes', sellerOnly, (req, res) => {
+  const list = salesOf(req.user.username).filter(s => !inStock(s));
+  res.send(page('Mis clientes · Multi Bot', `${topBar(req)}
+  <h1>Mis clientes</h1><p>Los que ya activaron su bot. Para renovar o pausar, avísale al administrador.</p>
+  ${list.length ? `<div class="lines">${list.map(s => { const [cls, t] = lineState(s), rent = rentalState(s); return `<div class="line">${signal(cls)}<span class="tx"><b>${esc(s.config.sale.client)}</b><small>${esc(fmtPhone(s.config.phone))}</small><span class="st"><span class="badge ${cls}">${esc(t)}</span><span class="badge ${rent[0]}">${esc(rent[1])}</span></span></span>${s.config.sale.phone ? `<a class="btn ghost" href="${esc(waLink(s.config.sale.phone, ''))}" target="_blank" rel="noopener">Escribirle</a>` : ''}</div>`; }).join('')}</div>` : `<section><div class="empty">${icon('grupos')}<p>Todavía no tienes clientes activos.</p></div></section>`}`));
+});
+app.get('/vendedores', adminOnly, (req, res) => {
+  const list = users.list().filter(u => u.seller), full = list.length >= users.MAX_SELLERS;
+  res.send(page('Vendedores · Multi Bot', `${topBar(req)}
+  <a class="back" href="/mas">${backIcon}Más</a>${title('persona', 'Vendedores')}<p>Venden de tu inventario y ven solo sus ventas. No ven tus conversaciones, tus claves ni tu configuración.</p>
+  ${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
+  <h2 class="mt">Tu equipo (${list.length} de ${users.MAX_SELLERS})</h2>
+  ${list.length ? `<div class="lines">${list.map(u => { const v = salesOf(u.username), m = v.filter(s => thisMonth(s.config.sale.at)).length, p = '/usuarios/' + encodeURIComponent(u.username); return `<details class="stock"><summary><span class="tx"><b>${esc(u.name || u.username)}</b><small>${m} ${m === 1 ? 'venta' : 'ventas'} este mes · ${v.length} en total${u.active ? '' : ' · sin acceso'}</small></span>${chevron}</summary><div>
+    <p>Entra con el <b>${esc(showPhone(u.username))}</b></p>
+    ${v.length ? `<div class="log">${esc(v.slice(0, 50).map(s => `${fmtDate(s.config.sale.at)} · ${s.config.sale.client} · ${fmtPhone(s.config.phone)} · ${inStock(s) ? 'por activar' : 'activo'}`).join('\n'))}</div>` : ''}
+    <form method="post" action="${p}/password"><label>Contraseña nueva</label><input name="password" type="password" minlength="8" autocomplete="new-password" required><button class="ghost">Cambiar contraseña</button></form>
+    <form method="post" action="${p}/toggle" class="inline"><button class="ghost">${u.active ? 'Quitar acceso' : 'Dar acceso'}</button></form>
+    <form method="post" action="${p}/delete" class="inline" onsubmit="return confirm('¿Borrar a este vendedor? Sus ventas se conservan.')"><button class="danger">Borrar</button></form></div></details>`; }).join('')}</div>` : `<section><div class="empty">${icon('persona')}<p>Todavía no tienes vendedores.</p></div></section>`}
+  ${full ? '<p>Ya tienes los 5. Borra uno para agregar otro.</p>' : `<section><h2>Agregar vendedor</h2><form method="post" action="/vendedores">
+    <label for="n">Nombre</label><input id="n" name="name" maxlength="60" required placeholder="Juan Pérez">
+    <label for="u">Su teléfono (con eso entra)</label><input id="u" name="username" inputmode="tel" required placeholder="998 123 4567">
+    <label for="p">Contraseña (mínimo 8 caracteres)</label><input id="p" name="password" type="password" minlength="8" autocomplete="new-password" required>
+    <button>Agregar vendedor</button></form></section>`}
+  <p><small>Entran con su teléfono y su contraseña en ${esc(baseUrl(req))}/login</small></p>`));
+});
+app.post('/vendedores', adminOnly, (req, res) => {
+  const stockPhone = stockByPhone(req.body.username);
+  const r = users.phoneKey(req.body.username).length < 10 || !users.looksLikePhone(req.body.username) ? { error: 'Escribe su teléfono a 10 dígitos.' } : stockPhone ? { error: 'Ese número está en tu inventario. Usa otro teléfono.' } : users.create(req.body.username, req.body.password, req.body.name, { seller: true });
+  res.redirect('/vendedores?msg=' + encodeURIComponent(r.error || `Listo. ${users.displayName(r.username)} ya puede entrar con el ${showPhone(r.username)}.`));
+});
+
 // ---- Borrar de golpe los números sin WhatsApp vinculado (solo admin) ----
 // Nunca entra aquí uno conectado o que solo está caído. Sí puede salir uno que se desvinculó a mano.
 const unlinked = () => [...sessions.values()].filter(s => !s.isConnected && !s.connecting && !s.sock && !s.config.linkedAt && !s.needsRelink && !s.hasSession);
 app.get('/limpiar', adminOnly, (req, res) => {
   const all = unlinked(), stock = all.filter(inStock), rest = all.filter(s => !inStock(s));
-  const row = s => `<label class="grp"><input type="checkbox" name="ids" value="${esc(s.id)}"> <span><b>${esc(s.label)}</b><br><small>${esc(inStock(s) ? 'Código ' + s.config.activation.code : [s.config.client || (s.config.owner ? showPhone(users.displayName(s.config.owner)) : 'Sin cliente'), rentalState(s)[1]].join(' · '))}</small></span></label>`;
+  const row = s => `<label class="grp"><input type="checkbox" name="ids" value="${esc(s.id)}"> <span><b>${esc(s.label)}</b><br><small>${esc(isHeld(s) ? 'VENDIDO a ' + s.config.sale.client + ', falta que active' : inStock(s) ? 'Código ' + s.config.activation.code : [s.config.client || (s.config.owner ? showPhone(users.displayName(s.config.owner)) : 'Sin cliente'), rentalState(s)[1]].join(' · '))}</small></span></label>`;
   const group = (t, d, list) => list.length ? `<section><h2>${t} (${list.length})</h2><p><small>${d}</small></p><button type="button" class="ghost all">Elegir todos estos</button><div class="grps">${list.map(row).join('')}</div></section>` : '';
   res.send(page('Borrar números sin vincular · Multi Bot', `${topBar(req)}
   <a class="back" href="/mas">${backIcon}Más</a>${title('eliminar', 'Borrar números')}<p>Solo salen los que no tienen un WhatsApp vinculado.</p>
@@ -1476,7 +1562,7 @@ app.post('/limpiar', adminOnly, (req, res) => {
 app.get('/usuarios', adminOnly, (req, res) => {
   const msg = req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : '';
   const count = u => [...sessions.values()].filter(s => s.config.owner === u).length;
-  const rows = users.list().map(u => `<div class="card">
+  const clients = users.list().filter(u => !u.seller), rows = clients.map(u => `<div class="card">
       <h3>${esc(u.name || u.username)}</h3>
       <p>Usuario: <b>${esc(u.username)}</b> · ${count(u.username)} número(s) · ${u.active ? '<span class="badge ok">Activo</span>' : '<span class="badge off">Desactivado</span>'}</p>
       <form method="post" action="/usuarios/${encodeURIComponent(u.username)}/password" class="row">
@@ -1498,9 +1584,9 @@ app.get('/usuarios', adminOnly, (req, res) => {
       <button>Crear usuario</button>
     </form>
   </section>
-  <section><h2>Usuarios (${users.list().length})</h2><div class="cards">${rows}</div></section>`));
+  <section><h2>Usuarios (${clients.length})</h2><div class="cards">${rows}</div></section>`));
 });
-const backToUsers = (res, msg) => res.redirect('/usuarios?msg=' + encodeURIComponent(msg));
+const backToUsers = (res, msg, seller = false) => res.redirect((seller ? '/vendedores' : '/usuarios') + '?msg=' + encodeURIComponent(msg));
 app.post('/usuarios', adminOnly, (req, res) => {
   const r = users.create(req.body.username, req.body.password, req.body.name);
   if (r.error) return backToUsers(res, 'Error: ' + r.error);
@@ -1512,19 +1598,19 @@ app.post('/usuarios', adminOnly, (req, res) => {
 });
 app.post('/usuarios/:u/password', adminOnly, (req, res) => {
   const r = users.setPassword(req.params.u, req.body.password);
-  backToUsers(res, r.error ? 'Error: ' + r.error : `Contraseña de ${req.params.u} cambiada. Sus sesiones abiertas se cerraron.`);
+  backToUsers(res, r.error ? 'Error: ' + r.error : `Contraseña de ${req.params.u} cambiada. Sus sesiones abiertas se cerraron.`, users.isSeller(req.params.u));
 });
 app.post('/usuarios/:u/toggle', adminOnly, (req, res) => {
   const u = users.list().find(x => x.username === req.params.u);
   if (!u) return backToUsers(res, 'Error: No existe ese usuario.');
   users.update(u.username, { active: !u.active });
-  backToUsers(res, u.active ? `${u.username} desactivado: ya no puede entrar.` : `${u.username} activado.`);
+  backToUsers(res, u.active ? `${u.username} desactivado: ya no puede entrar.` : `${u.username} activado.`, u.seller);
 });
 app.post('/usuarios/:u/delete', adminOnly, (req, res) => {
-  const r = users.remove(req.params.u);
+  const seller = users.isSeller(req.params.u), r = users.remove(req.params.u);
   if (r.error) return backToUsers(res, 'Error: ' + r.error);
   for (const s of sessions.values()) if (s.config.owner === req.params.u) { s.config.owner = ''; s.save(); }
-  backToUsers(res, `Usuario ${req.params.u} borrado. Sus números quedaron contigo.`);
+  backToUsers(res, seller ? `Vendedor ${req.params.u} borrado. Sus ventas se conservan.` : `Usuario ${req.params.u} borrado. Sus números quedaron contigo.`, seller);
 });
 
 // ---- Mi contraseña (clientes) ----
