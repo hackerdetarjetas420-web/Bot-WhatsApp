@@ -444,7 +444,7 @@ app.post('/s/:id/mio', adminOnly, (req, res) => { const s = get(req, res); if (!
 app.get('/mas', (req, res) => res.send(page('Más · Multi Bot', `${topBar(req)}
   <h1>Más</h1><p>Entraste como ${esc(req.isAdmin ? 'admin' : showPhone(users.displayName(req.user.username)))}</p>
   ${req.isAdmin ? `<h2 class="mt">Negocio</h2><div class="tiles">${tileLink('/pagos', 'pagos', 'Pagos', pagos.link() ? 'Botón Pagar activo' : 'Falta tu enlace de cobro')}${tileLink('/usuarios', 'grupos', 'Usuarios', users.userCount() + ' con acceso')}</div>
-  <h2 class="mt">Sistema</h2><div class="tiles">${tileLink('/asistente', 'asistente', 'Asistente', 'Te enseña a usar la app')}${tileLink('/?ver=telegram', 'telegram', 'Telegram', tgUser.status())}${tileLink('/respaldo', 'respaldo', 'Respaldo', 'Descargar o restaurar tus datos')}${tileLink('/cuenta', 'clave', 'Mi contraseña', 'Cambiar tu contraseña')}</div>`
+  <h2 class="mt">Sistema</h2><div class="tiles">${tileLink('/asistente', 'asistente', 'Asistente', 'Te enseña a usar la app')}${tileLink('/?ver=telegram', 'telegram', 'Telegram', tgUser.status())}${tileLink('/respaldo', 'respaldo', 'Respaldo', 'Descargar o restaurar tus datos')}${tileLink('/limpiar', 'eliminar', 'Borrar números sin vincular', unlinked().length + ' sin WhatsApp')}${tileLink('/cuenta', 'clave', 'Mi contraseña', 'Cambiar tu contraseña')}</div>`
     : `<div class="tiles">${tileLink('/activar', 'agregar', 'Activar otro número', 'Con el código que te dieron')}${tileLink('/cuenta', 'clave', 'Mi contraseña', 'Cambiar tu contraseña')}</div>`}
   <form method="post" action="/logout" style="margin-top:8px"><button class="ghost">Cerrar sesión</button></form>`)));
 
@@ -1399,6 +1399,37 @@ app.post('/inventario/:id/quitar', adminOnly, (req, res) => {
   sessions.delete(s.id);
   fs.rmSync(s.dir, { recursive: true, force: true });
   backToInv(res, `${fmtPhone(s.config.phone)} quitado del inventario.`);
+});
+
+// ---- Borrar de golpe los números sin WhatsApp vinculado (solo admin) ----
+// Nunca entra aquí uno conectado o que solo está caído. Sí puede salir uno que se desvinculó a mano.
+const unlinked = () => [...sessions.values()].filter(s => !s.isConnected && !s.connecting && !s.sock && !s.config.linkedAt && !s.needsRelink && !s.hasSession);
+app.get('/limpiar', adminOnly, (req, res) => {
+  const all = unlinked(), stock = all.filter(inStock), rest = all.filter(s => !inStock(s));
+  const row = s => `<label class="grp"><input type="checkbox" name="ids" value="${esc(s.id)}"> <span><b>${esc(s.label)}</b><br><small>${esc(inStock(s) ? 'Código ' + s.config.activation.code : [s.config.client || (s.config.owner ? showPhone(users.displayName(s.config.owner)) : 'Sin cliente'), rentalState(s)[1]].join(' · '))}</small></span></label>`;
+  const group = (t, d, list) => list.length ? `<section><h2>${t} (${list.length})</h2><p><small>${d}</small></p><button type="button" class="ghost all">Elegir todos estos</button><div class="grps">${list.map(row).join('')}</div></section>` : '';
+  res.send(page('Borrar números sin vincular · Multi Bot', `${topBar(req)}
+  <a class="back" href="/mas">${backIcon}Más</a>${title('eliminar', 'Borrar números')}<p>Solo salen los que no tienen un WhatsApp vinculado.</p>
+  ${req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : ''}
+  ${all.length ? `<p class="note">Borrar no se puede deshacer. Antes, <a href="/respaldo">descarga un respaldo</a>.</p>
+  <form method="post" action="/limpiar" id="lf">
+  ${group('En inventario, sin vender', 'Si borras uno, su código de activación deja de servir. Si ya le diste el código a un cliente, no lo borres.', stock)}
+  ${group('Con cliente o creados a mano', 'Se borra también su configuración y sus respuestas.', rest)}
+  <section><label for="lc">Para confirmar escribe BORRAR</label><input id="lc" name="confirmar" autocomplete="off" autocapitalize="characters" required><button class="danger" id="lb" disabled>Elige los números</button></section></form>
+  <script>(function(){var f=document.getElementById('lf'),b=document.getElementById('lb');function n(){var c=f.querySelectorAll('[name=ids]:checked').length;b.disabled=!c;b.textContent=c?'Borrar '+c+(c===1?' número':' números'):'Elige los números';}
+    f.addEventListener('change',n);f.addEventListener('click',function(e){if(!e.target.classList.contains('all'))return;var x=e.target.parentNode.querySelectorAll('[name=ids]'),on=[].some.call(x,function(i){return !i.checked;});x.forEach(function(i){i.checked=on;});e.target.textContent=on?'Quitar selección':'Elegir todos estos';n();});n();})();</script>` : `<section><div class="empty">${icon('lineas')}<p>No hay números sin vincular.</p></div></section>`}`));
+});
+app.post('/limpiar', adminOnly, (req, res) => {
+  const back = m => res.redirect('/limpiar?msg=' + encodeURIComponent(m));
+  if (String(req.body.confirmar || '').trim().toUpperCase() !== 'BORRAR') return back('No se borró nada: falta escribir BORRAR.');
+  const ids = new Set([].concat(req.body.ids || []).map(String));
+  let n = 0;
+  for (const s of unlinked()) if (ids.has(s.id)) {          // se revisa otra vez por si alguno se vinculó mientras tanto
+    s.stopped = true; s.deleted = true; clearTimeout(s.retryTimer);
+    sessions.delete(s.id); fs.rmSync(s.dir, { recursive: true, force: true }); n++;
+  }
+  console.info(`[Multi Bot] Se borraron ${n} número(s) sin vincular.`);
+  back(`${n === 1 ? '1 número borrado' : n + ' números borrados'}.` + (ids.size > n ? ` ${ids.size - n} no se borraron porque ya no estaban disponibles.` : ''));
 });
 
 // ---- Usuarios (solo admin) ----
