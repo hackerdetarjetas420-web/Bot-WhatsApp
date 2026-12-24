@@ -1007,7 +1007,10 @@ class Session {
     if (isGroup) { if (!c.autoReplyGroups || !this.isManagedGroup(jid) || !this.mentionsMe(m)) return; } // en grupos: activado, grupo marcado y que lo mencionen
     else if (!isPrivate) return;                             // ni estados ni canales
     if (isPrivate && this.isPaused(m)) return;               // lo está atendiendo una persona
-    if (isPrivate && Session.isBot(this.chatKeys(m))) return; // otro número de este panel: evita que dos bots platiquen sin fin
+    if (isPrivate && Session.isBot(this.chatKeys(m))) {
+      if (Date.now() - (this.botNoted || 0) > 10 * 60000) { this.botNoted = Date.now(); this.log('No contesté a ' + (this.phoneOf(m) || 'un número') + ': es otro número de este panel con el bot encendido.'); }
+      return;
+    } // otro número de este panel: evita que dos bots platiquen sin fin
     let text = this.getText(m).trim();
     if (/^\s*[.!/](bin|ban)\b/i.test(text)) return;          // .bin y .ban los atienden sus propias funciones
     let kind = this.mediaKind(m);

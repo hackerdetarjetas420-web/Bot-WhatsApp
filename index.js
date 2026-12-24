@@ -243,7 +243,8 @@ startTelegramBridge(async ({ text }) => {
 });
 
 // ---- Vigilancia: rentas por vencer, números caídos y resumen semanal ----
-Session.isBot = keys => [...sessions.values()].some(s => !inStock(s) && s.config.phone && keys.includes(contactKey(s.config.phone)));
+// Solo estorba si ese otro número también contesta solo: con el bot apagado lo usa una persona.
+Session.isBot = keys => [...sessions.values()].some(s => !inStock(s) && s.config.autoReplyEnabled && s.rentalOk && s.config.phone && keys.includes(contactKey(s.config.phone)));
 // Los avisos salen de un número PROPIO del admin, nunca del de un cliente.
 // Si hay un número oficial conectado, salen de ese.
 const isOfficial = s => Boolean(s.config.official) && !s.config.owner && !s.config.activation;
