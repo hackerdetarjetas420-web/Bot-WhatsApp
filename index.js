@@ -100,7 +100,7 @@ const codeKey = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 const findActivation = (phone, code) => {
   const p = users.phoneKey(phone), k = codeKey(code);
   if (!p || k.length !== 8) return null;
-  return [...sessions.values()].find(s => inStock(s) && users.phoneKey(s.config.phone) === p &&
+  return [...sessions.values()].find(s => inStock(s) && !inReview(s) && users.phoneKey(s.config.phone) === p &&
     crypto.timingSafeEqual(Buffer.from(codeKey(s.config.activation.code).padEnd(8)), Buffer.from(k))) || null;
 };
 // Agregar otro número comprado a una cuenta que ya existe (cliente con sesión iniciada).
@@ -334,7 +334,7 @@ const selectStyle = '';
 const topBar = req => {
   const at = req.path || '/', n = req.isAdmin ? solicitudes.openCount() : solicitudes.unseen(req.user.username);
   const tabs = req.isAdmin
-    ? [['/', 'lineas', 'Números'], ['/solicitudes', 'solicitudes', 'Solicitudes', n], ['/inventario', 'inventario', 'Inventario'], ['/mas', 'mas', 'Más']]
+    ? [['/', 'lineas', 'Números'], ['/solicitudes', 'solicitudes', 'Solicitudes', n], ['/inventario', 'inventario', 'Inventario', [...sessions.values()].filter(inReview).length], ['/mas', 'mas', 'Más']]
     : req.isSeller ? [['/vender', 'inventario', 'Vender'], ['/vender/clientes', 'grupos', 'Mis clientes'], ['/tutorial', 'tutorial', 'Tutorial'], ['/mas', 'mas', 'Más']]
     : [['/', 'lineas', 'Mis números'], ['/asistente', 'asistente', 'Asistente'], ['/ayuda', 'ayuda', 'Ayuda', n], ['/mas', 'mas', 'Más']];
   const current = tabs.find(([h]) => h === at)?.[0] || (at.startsWith('/s/') ? '/' : '/mas');
@@ -1369,13 +1369,23 @@ const COPY_JS = `document.addEventListener('click',function(e){var b=e.target.cl
       if(navigator.clipboard)navigator.clipboard.writeText(b.dataset.t).then(ok,old);else old();});`;
 // Venta: config.sale = { by, client, phone, at }. Apartado = vendido pero el cliente todavía no activa.
 const isHeld = s => inStock(s) && Boolean(s.config.sale), forSale = s => inStock(s) && !s.config.sale;
+// Revisión: el código no se enseña ni sirve hasta que el admin aprueba la venta o pasan 12 horas.
+const REVIEW_MS = 12 * 3600000;
+const inReview = s => isHeld(s) && !s.config.sale.okAt && Date.now() < s.config.sale.at + REVIEW_MS;
+const reviewLeft = s => { const m = Math.max(1, Math.ceil((s.config.sale.at + REVIEW_MS - Date.now()) / 60000)); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + m % 60 + ' min' : ''); };
+function approveSale(s, how) {
+  const v = s.config.sale; v.okAt = Date.now(); s.save(); s.log(`Venta a ${v.client} aprobada (${how}).`);
+  sendFromAdmin(v.by, `✅ Venta aprobada: ${v.client}, número ${fmtPhone(s.config.phone)}. Ya puedes mandarle su código desde la app → Vender.`).catch(() => {});
+}
+setInterval(() => { for (const s of sessions.values()) if (isHeld(s) && !s.config.sale.okAt && !inReview(s)) approveSale(s, 'se cumplieron 12 horas'); }, 60000).unref();
 const byAge = (a, b) => a.config.activation.createdAt - b.config.activation.createdAt;
 const saleTicket = s => { const t = ticketOf(s), p = s.config.sale?.phone; return `<div class="log">${esc(t)}</div><button type="button" class="copy" data-t="${esc(t)}">Copiar para mandar al cliente</button>${p ? `<a class="btn ghost" style="margin-top:12px;width:100%" href="${esc(waLink(p, t))}" target="_blank" rel="noopener">Mandar por WhatsApp</a>` : ''}`; };
 function releaseSale(s) { delete s.config.sale; s.config.client = ''; s.config.activation.code = newCode(); s.save(); }
 app.get('/inventario', adminOnly, (req, res) => {
   const msg = req.query.msg ? `<p role="status">${esc(String(req.query.msg))}</p>` : '';
   const all = [...sessions.values()].filter(s => s.config.activation);
-  const avail = all.filter(forSale).sort(byAge), held = all.filter(isHeld).sort((a, b) => b.config.sale.at - a.config.sale.at);
+  const avail = all.filter(forSale).sort(byAge), heldAll = all.filter(isHeld).sort((a, b) => b.config.sale.at - a.config.sale.at), review = heldAll.filter(inReview), held = heldAll.filter(s => !inReview(s));
+  const adjust = s => `<details class="more"><summary>Ajustar la venta</summary><form method="post" action="/inventario/${s.id}/ajustar"><label>Nombre del cliente</label><input name="client" maxlength="60" required value="${esc(s.config.sale.client)}"><label>WhatsApp del cliente</label><input name="phone" inputmode="tel" maxlength="20" value="${esc(s.config.sale.phone)}"><label>Días de renta (0 = sin vencimiento)</label><input name="days" type="number" min="0" max="366" value="${esc(s.config.activation.days)}"><button class="ghost">Guardar cambios</button></form></details>`;
   const sold = all.filter(s => !inStock(s)).sort((a, b) => b.config.activation.usedAt - a.config.activation.usedAt);
   const availHtml = avail.map(s => { const a = s.config.activation;
     const ticket = ticketOf(s);
@@ -1396,6 +1406,11 @@ app.get('/inventario', adminOnly, (req, res) => {
   ${title('inventario', 'Inventario de eSIMs')}
   <p>Toca un número, copia su texto y mándaselo al cliente. Con eso entra y activa su bot.</p>
   ${msg}
+  ${review.length ? `<h2 class="mt">Por revisar (${review.length})</h2><div class="lines">${review.map(s => { const v = s.config.sale; return `<details class="stock"${review.length === 1 || req.query.venta === s.id ? ' open' : ''}><summary><span class="tx"><b>${esc(v.client)}</b><small>${esc(fmtPhone(s.config.phone))} · lo vendió ${esc(users.displayName(v.by))}</small><span class="badge warn">Se aprueba sola en ${reviewLeft(s)}</span></span>${chevron}</summary><div>
+    <p>Vendido ${ago(v.at)} · ${s.config.activation.days ? s.config.activation.days + ' días de renta' : 'sin vencimiento'}${v.phone ? ` · <a href="${esc(waLink(v.phone, ''))}" target="_blank" rel="noopener">Escribirle al cliente</a>` : ''}</p>
+    <form method="post" action="/inventario/${s.id}/aprobar"><button>Aprobar venta</button></form>
+    ${adjust(s)}
+    <form method="post" action="/inventario/${s.id}/liberar" onsubmit="return confirm('¿Rechazar esta venta? El número vuelve al inventario.')"><button class="danger">Rechazar venta</button></form></div></details>`; }).join('')}</div>` : ''}
   <details class="group add"${avail.length ? '' : ' open'}><summary><span class="ic">${icon('agregar')}</span><span class="tx"><b>Agregar números</b><small>Se genera un código para cada uno</small></span>${chevron}</summary>
     <form method="post" action="/inventario">
       <label>Números (uno por línea, 10 dígitos)</label>
@@ -1408,7 +1423,7 @@ app.get('/inventario', adminOnly, (req, res) => {
   <h2 class="mt">Por vender (${avail.length})</h2>
   ${avail.length > 6 ? '<input class="find" id="find" type="search" placeholder="Buscar número o código" aria-label="Buscar número o código">' : ''}
   <div class="lines">${availHtml}</div>
-  ${held.length ? `<h2 class="mt">Vendidos, por activar (${held.length})</h2><div class="lines">${held.map(s => `<details class="stock"><summary><span class="tx"><b>${esc(fmtPhone(s.config.phone))}</b><small>${esc(s.config.sale.client)} · lo vendió ${esc(users.displayName(s.config.sale.by))}</small></span>${chevron}</summary><div>${saleTicket(s)}
+  ${held.length ? `<h2 class="mt">Vendidos, por activar (${held.length})</h2><div class="lines">${held.map(s => `<details class="stock"><summary><span class="tx"><b>${esc(fmtPhone(s.config.phone))}</b><small>${esc(s.config.sale.client)} · lo vendió ${esc(users.displayName(s.config.sale.by))}</small></span>${chevron}</summary><div>${saleTicket(s)}${adjust(s)}
     <form method="post" action="/inventario/${s.id}/liberar" onsubmit="return confirm('¿Cancelar esta venta? El código actual deja de servir.')"><button class="danger">Cancelar venta</button></form></div></details>`).join('')}</div>` : ''}
   <details class="group"><summary><span class="ic">${icon('pagos')}</span><span class="tx"><b>Vendidos (${sold.length})</b><small>Clientes que ya activaron</small></span>${chevron}</summary><div class="cards pad">${soldHtml}</div></details>
   <script>(function(){var f=document.getElementById('find'),l=document.querySelectorAll('.stock');
@@ -1443,9 +1458,27 @@ app.post('/inventario/:id/codigo', adminOnly, (req, res) => {
   s.config.activation.code = newCode(); s.save();
   backToInv(res, `Nuevo código para ${fmtPhone(s.config.phone)}: ${s.config.activation.code}. El anterior ya no sirve.`);
 });
+app.post('/inventario/:id/aprobar', adminOnly, (req, res) => {
+  const s = stockItem(req, res); if (!s) return;
+  if (!inReview(s)) return backToInv(res, 'Esa venta ya no está en revisión.');
+  approveSale(s, 'por el admin');
+  backToInv(res, `Venta a ${s.config.sale.client} aprobada. El vendedor ya puede mandar el código.`);
+});
+app.post('/inventario/:id/ajustar', adminOnly, (req, res) => {
+  const s = stockItem(req, res); if (!s) return;
+  if (!s.config.sale) return backToInv(res, 'Esa venta ya no existe.');
+  const client = String(req.body.client || '').replace(/\s+/g, ' ').trim().slice(0, 60), days = Number(req.body.days);
+  let phone = digits(req.body.phone); if (phone.length === 10) phone = '52' + phone;
+  if (!client) return backToInv(res, 'No se guardó: falta el nombre del cliente.');
+  if (phone && (phone.length < 11 || phone.length > 15)) return backToInv(res, 'No se guardó: el WhatsApp del cliente no parece válido.');
+  if (!Number.isInteger(days) || days < 0 || days > 366 || String(req.body.days).trim() === '') return backToInv(res, 'No se guardó: los días van de 0 a 366.');
+  Object.assign(s.config.sale, { client, phone }); s.config.client = client; s.config.activation.days = days; s.save(); s.log('Venta ajustada por el admin.');
+  res.redirect('/inventario?venta=' + s.id + '&msg=' + encodeURIComponent('Cambios guardados.'));
+});
 app.post('/inventario/:id/liberar', adminOnly, (req, res) => {
   const s = stockItem(req, res); if (!s) return;
-  if (s.config.sale) releaseSale(s);
+  const v = s.config.sale;
+  if (v) { const review = inReview(s); releaseSale(s); s.log(`Venta a ${v.client} ${review ? 'rechazada' : 'cancelada'} por el admin.`); sendFromAdmin(v.by, `❌ El administrador ${review ? 'no aprobó' : 'canceló'} tu venta a ${v.client} (${fmtPhone(s.config.phone)}). Pregúntale el motivo.`).catch(() => {}); }
   backToInv(res, `${fmtPhone(s.config.phone)} volvió a estar a la venta con un código nuevo.`);
 });
 app.post('/inventario/:id/quitar', adminOnly, (req, res) => {
@@ -1462,12 +1495,12 @@ const thisMonth = ms => localNow(ms).day.slice(0, 7) === localNow().day.slice(0,
 const sellerOnly = (req, res, next) => req.isSeller ? next() : res.redirect(req.isAdmin ? '/inventario' : '/');
 app.get('/vender', sellerOnly, (req, res) => {
   const mine = salesOf(req.user.username), held = mine.filter(inStock), stock = [...sessions.values()].filter(forSale).sort(byAge);
-  const formHtml = `<section><h2>Nueva venta</h2>${stock.length ? `<p><small>Registra la venta cuando ya te pagaron. Después te sale el código para el cliente.</small></p><form method="post" action="/vender">
+  const formHtml = `<section><h2>Nueva venta</h2>${stock.length ? `<p><small>Registra la venta cuando ya te pagaron. El administrador la revisa y luego te sale el código, en máximo 12 horas.</small></p><form method="post" action="/vender">
     <label for="vn">Número</label><select id="vn" name="id">${stock.map(s => `<option value="${s.id}">${esc(fmtPhone(s.config.phone))} · ${s.config.activation.days ? s.config.activation.days + ' días' : 'sin vencimiento'}</option>`).join('')}</select>
     <label for="vc">Nombre del cliente</label><input id="vc" name="client" maxlength="60" required placeholder="Ana López">
     <label for="vp">WhatsApp del cliente (opcional)</label><input id="vp" name="phone" inputmode="tel" maxlength="20" placeholder="998 123 4567">
     <button>Registrar venta</button></form>` : `<div class="empty">${icon('inventario')}<p>No hay números disponibles.<br>Pídele más al administrador.</p></div>`}</section>`;
-  const heldHtml = held.length ? `<h2 class="mt">Falta que activen (${held.length})</h2><div class="lines">${held.map(s => `<details class="stock"${req.query.nuevo === s.id ? ' open' : ''}><summary><span class="tx"><b>${esc(s.config.sale.client)}</b><small>${esc(fmtPhone(s.config.phone))} · ${ago(s.config.sale.at)}</small></span>${chevron}</summary><div>${saleTicket(s)}
+  const heldHtml = held.length ? `<h2 class="mt">Falta que activen (${held.length})</h2><div class="lines">${held.map(s => `<details class="stock"${req.query.nuevo === s.id ? ' open' : ''}><summary><span class="tx"><b>${esc(s.config.sale.client)}</b><small>${esc(fmtPhone(s.config.phone))} · ${ago(s.config.sale.at)}</small><span class="badge ${inReview(s) ? 'warn' : 'ok'}">${inReview(s) ? 'En revisión' : 'Aprobada, manda el código'}</span></span>${chevron}</summary><div>${inReview(s) ? `<p>El administrador está revisando esta venta. El código sale en cuanto la apruebe, o en ${reviewLeft(s)} a más tardar.</p>` : saleTicket(s)}
     <form method="post" action="/vender/${s.id}/cancelar" onsubmit="return confirm('¿Cancelar esta venta? El código deja de servir y el número vuelve al inventario.')"><button class="danger">Cancelar venta</button></form></div></details>`).join('')}</div><script>(function(){${COPY_JS}})();</script>` : '';
   res.send(page('Vender · Multi Bot', `${topBar(req)}
   <p class="brand">${BRAND}</p><h1>Vender</h1>
@@ -1484,8 +1517,8 @@ app.post('/vender', sellerOnly, (req, res) => {
   if (phone && (phone.length < 11 || phone.length > 15)) return back('El WhatsApp del cliente no parece válido. Revísalo o déjalo vacío.');
   s.config.sale = { by: req.user.username, client, phone, at: Date.now() }; s.config.client = client; s.save();
   s.log(`Vendido por ${req.user.username} a ${client}.`);
-  sendFromAdmin(supportPhone(), `💰 ${users.displayName(req.user.username)} vendió el ${fmtPhone(s.config.phone)} a ${client}.`).catch(() => {});
-  back('Venta registrada. Mándale este texto a tu cliente.', s.id);
+  sendFromAdmin(supportPhone(), `💰 ${users.displayName(req.user.username)} vendió el ${fmtPhone(s.config.phone)} a ${client}.\nTienes 12 horas para revisarla en la app → Inventario. Si no haces nada, se aprueba sola.`).catch(() => {});
+  back('Venta registrada. Está en revisión: el código te sale aquí en máximo 12 horas.', s.id);
 });
 app.post('/vender/:id/cancelar', sellerOnly, (req, res) => {
   const s = sessions.get(req.params.id);
@@ -1507,7 +1540,7 @@ app.get('/vendedores', adminOnly, (req, res) => {
   <h2 class="mt">Tu equipo (${list.length} de ${users.MAX_SELLERS})</h2>
   ${list.length ? `<div class="lines">${list.map(u => { const v = salesOf(u.username), m = v.filter(s => thisMonth(s.config.sale.at)).length, p = '/usuarios/' + encodeURIComponent(u.username); return `<details class="stock"><summary><span class="tx"><b>${esc(u.name || u.username)}</b><small>${m} ${m === 1 ? 'venta' : 'ventas'} este mes · ${v.length} en total${u.active ? '' : ' · sin acceso'}</small></span>${chevron}</summary><div>
     <p>Entra con el <b>${esc(showPhone(u.username))}</b></p>
-    ${v.length ? `<div class="log">${esc(v.slice(0, 50).map(s => `${fmtDate(s.config.sale.at)} · ${s.config.sale.client} · ${fmtPhone(s.config.phone)} · ${inStock(s) ? 'por activar' : 'activo'}`).join('\n'))}</div>` : ''}
+    ${v.length ? `<div class="log">${esc(v.slice(0, 50).map(s => `${fmtDate(s.config.sale.at)} · ${s.config.sale.client} · ${fmtPhone(s.config.phone)} · ${inReview(s) ? 'en revisión' : inStock(s) ? 'por activar' : 'activo'}`).join('\n'))}</div>` : ''}
     <form method="post" action="${p}/password"><label>Contraseña nueva</label><input name="password" type="password" minlength="8" autocomplete="new-password" required><button class="ghost">Cambiar contraseña</button></form>
     <form method="post" action="${p}/toggle" class="inline"><button class="ghost">${u.active ? 'Quitar acceso' : 'Dar acceso'}</button></form>
     <form method="post" action="${p}/delete" class="inline" onsubmit="return confirm('¿Borrar a este vendedor? Sus ventas se conservan.')"><button class="danger">Borrar</button></form></div></details>`; }).join('')}</div>` : `<section><div class="empty">${icon('persona')}<p>Todavía no tienes vendedores.</p></div></section>`}
