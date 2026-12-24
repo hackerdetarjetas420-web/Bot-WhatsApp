@@ -751,7 +751,7 @@ app.get('/s/:id', (req, res) => {
     <input name="knowledgeFile" value="${esc(c.knowledgeFile || '')}" placeholder="ej. kb-dental.txt">
     <label>Si no tiene archivo propio, ¿usa tu conocimiento general (conocimiento.txt)?</label>
     <select name="useGeneralKnowledge">${[['auto', 'Automático: solo mis números, no los de clientes'], ['si', 'Sí, usarlo'], ['no', 'No, solo sus respuestas propias']].map(([v, t]) => `<option value="${v}" ${(c.useGeneralKnowledge || 'auto') === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
-    <p><small>Ahora mismo: <b>${c.knowledgeFile ? 'usa su archivo propio' : s.usesGeneral ? 'usa el conocimiento general' : 'solo sus respuestas propias'}</b>.</small></p>
+    <p><small>Ahora mismo: <b>${c.knowledgeFile ? 'usa su archivo propio' : s.usesGeneral && isOfficial(s) ? 'habla del bot y las eSIM (kb-bot.txt) y usa las preguntas generales de Absolute IA' : s.usesGeneral ? 'usa el conocimiento general' : 'solo sus respuestas propias'}</b>.</small></p>
     <details class="more"><summary>Telegram: pasar mensajes de un canal a un grupo</summary>
     <p><small>Reenvía a un grupo de WhatsApp los mensajes que llegan a tu canal de Telegram.</small></p>
     <label>Grupo de WhatsApp donde se reenvían</label>

@@ -31,6 +31,8 @@ function kbForFiles(names) {
   return KB_CACHE.get(key);
 }
 
+const KB_OFFICIAL = 'kb-bot.txt';
+const KB_OFFICIAL_AI = 'MUY IMPORTANTE: en este número eres el asistente del bot de WhatsApp y de las eSIM que lo activan. Habla solo de eso como producto; no te presentes como empresa de desarrollo de software ni de ciberseguridad y no ofrezcas esos servicios, aunque otra instrucción lo diga. Las preguntas de cultura general sí contéstalas, breve. Si no sabes un dato del bot (precio, plazo o función), no lo inventes: di que escriban "quiero hablar con una persona".';
 const KB_PHONE = '+52 984 397 4014';   // si todavía no se elige número oficial
 const DAY = 24 * 60 * 60 * 1000;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -633,8 +635,9 @@ class Session {
     const f = String(this.config.knowledgeFile || '').trim();
     if (f) return kbForFiles(f.split(','));
     if (!this.usesGeneral) return [];
+    const base = this.config.official ? kbForFiles([KB_OFFICIAL]) : kbGeneral();   // el número oficial habla del bot, no de la empresa
     const d = digits(Session.officialPhone()).slice(-10), phone = d.length === 10 ? `+52 ${d.slice(0, 3)} ${d.slice(3, 6)} ${d.slice(6)}` : KB_PHONE;
-    return kbGeneral().map(r => r.reply.includes('{numero_oficial}') ? { ...r, reply: r.reply.split('{numero_oficial}').join(phone) } : r);
+    return base.map(r => r.reply.includes('{numero_oficial}') ? { ...r, reply: r.reply.split('{numero_oficial}').join(phone) } : r);
   }
   // Protegido si está en "Números protegidos" (por teléfono) o si es administrador del grupo.
   isProtected(groupJid, ...ids) {
@@ -1295,7 +1298,8 @@ class Session {
       lines.push(l);
     }
     const lessons = this.usesBrain && cerebro.lessons().length ? 'Lo que el dueño enseñó:\n' + cerebro.lessons().map(x => '- ' + x).join('\n').slice(0, 3000) : '';
-    return [perfil.aiText(this.config.profile), lessons, String(this.config.aiPrompt || '').trim(), lines.length ? 'Respuestas oficiales del negocio:\n' + lines.join('\n') : ''].filter(Boolean).join('\n\n');
+    const official = this.config.official ? KB_OFFICIAL_AI : '';
+    return [official, perfil.aiText(this.config.profile), lessons, String(this.config.aiPrompt || '').trim(), lines.length ? 'Respuestas oficiales del negocio:\n' + lines.join('\n') : ''].filter(Boolean).join('\n\n');
   }
 
   // ---- puente de Telegram ----
