@@ -9,7 +9,6 @@ const cerebro = require('./cerebro');
 const guia = require('./guia');
 const { CSS, DEFS, EMBLEM, icon, chevron, backIcon, signal } = require('./estilo');
 const respaldo = require('./respaldo');
-const { initBinCache } = require('./bin');
 const { startTelegramBridge } = require('./telegram');
 const tgUser = require('./telegram-user');
 const users = require('./users');
@@ -31,7 +30,6 @@ if (!process.env.ADMIN_PASSWORD && !process.env.PANEL_PASSWORD) console.log('Con
 const DATA_DIR = process.env.DATA_DIR || (fs.existsSync('/var/data') ? '/var/data' : __dirname);
 const SESS_DIR = path.join(DATA_DIR, 'sessions');
 fs.mkdirSync(SESS_DIR, { recursive: true });
-initBinCache(DATA_DIR);
 tgUser.init(DATA_DIR);
 
 users.init(DATA_DIR, PANEL_PASSWORD);
@@ -650,7 +648,6 @@ app.get('/s/:id', (req, res) => {
     <label>Números protegidos (con código de país, separados por coma)</label><input name="adminNumbers" value="${esc(c.adminNumbers.join(', '))}">
     <label>Mensaje de expulsión (usa {nombre}, {numero}, {id}, {alias}, {motivo})</label>
     <textarea name="kickMessage" rows="6">${esc(c.kickMessage)}</textarea>
-    ${A ? `<label class="chk"><input type="checkbox" name="binCommandEnabled" ${c.binCommandEnabled ? 'checked' : ''}> Comando .bin activo (ej. “.bin 457173”: banco, marca, tipo y país)</label>` : ''}
     <button>Guardar</button></section></form>` },
     contactos: { name: 'Mensaje a contactos', info: () => bActive ? bStatus + ' ' + b.sent + ' de ' + b.total : bStatus, html: () => `<section><h2>Mensaje a contactos</h2>
     <p>Estado: <b>${bStatus}</b> · Enviados: ${b.sent} de ${b.total} · Pendientes: ${b.queue.length} · Sin WhatsApp: ${b.notOnWhatsApp} · Dados de baja: ${b.optedOut || 0} · Fallidos: ${b.failed} · Hoy: ${b.sentToday}/${c.broadcastDailyLimit}</p>
@@ -899,7 +896,6 @@ const SAVERS = {
     c.warningsBeforeKick = Math.max(0, Number(b.warningsBeforeKick) || 0);
     c.adminNumbers = String(b.adminNumbers || '').split(',').map(x => digits(x)).filter(Boolean);
     c.kickMessage = String(b.kickMessage || '');
-    if (isAdmin) c.binCommandEnabled = b.binCommandEnabled === 'on';
   },
   respuestas(c, b, isAdmin) {
     c.autoReplyEnabled = b.autoReplyEnabled === 'on';

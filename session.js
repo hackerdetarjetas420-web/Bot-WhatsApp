@@ -8,7 +8,6 @@ const {
   default: makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, Browsers, downloadMediaMessage
 } = require('@whiskeysockets/baileys');
 const { parseContacts, fillTemplate } = require('./contacts');
-const { handleBinCommand } = require('./bin');
 const { loadKnowledge, loadKnowledgeFiles } = require('./knowledge');
 const ia = require('./ia');
 const cerebro = require('./cerebro');
@@ -164,7 +163,7 @@ const DEFAULTS = {
   groupJids: [], intervalMinutes: 60,
   scheduledMessage: '📢 Aviso del grupo: mantengamos el orden y respetemos las reglas.',
   enabled: true, blockedWords: [], blockLinks: true, maxMessagesPerWindow: 6, windowSeconds: 10,
-  warningsBeforeKick: 1, adminNumbers: [], profileStatus: '', binCommandEnabled: false,
+  warningsBeforeKick: 1, adminNumbers: [], profileStatus: '',
   kickMessage: '🚨 EXPULSIÓN AUTOMÁTICA\n═══════════════════\n\n👤 Usuario: {nombre}\n┝ Alias: {alias}\n┕ ID: {id}\n\n🛡️ Expulsado por: {motivo}',
   telegramBridgeEnabled: false, telegramGroupJid: '',
   autoReplyEnabled: false, autoReplyGroups: false, autoReplyCooldownMin: 360,
@@ -248,7 +247,7 @@ class Session {
     this.config = { ...DEFAULTS, ...readJson(this.cfgFile, {}) };
     // Números de clientes que nacieron con valores del dueño del panel: se limpian una sola vez.
     if (this.config.owner && !this.config.clientDefaults) {
-      this.config.clientDefaults = true; this.config.binCommandEnabled = false;
+      this.config.clientDefaults = true;
       if (/algo de ciberseguridad/.test(this.config.autoReplyGroupHint || '')) this.config.autoReplyGroupHint = DEFAULTS.autoReplyGroupHint;
     }
     this.broadcast = { ...emptyBroadcast(), ...readJson(this.bcFile, {}) };
@@ -740,7 +739,6 @@ class Session {
         for (const m of messages) {
           if (m.key.fromMe) this.handleOwnReply(m).catch(e => this.log('Error al pausar el chat: ' + e.message));
           await this.handleBan(m).catch(e => this.log('Error en .ban: ' + e.message));
-          await this.handleBin(m).catch(e => this.log('Error en .bin: ' + e.message));
           if (await this.handleOptOut(m).catch(e => { this.log('Error al registrar la baja: ' + e.message); return true; })) continue;
           await this.autoReply(m).catch(e => this.log('Error en respuesta automática: ' + e.message));
           await this.moderate(m).catch(e => this.log('Error de moderación: ' + e.message));
@@ -925,20 +923,6 @@ class Session {
     } catch (e) { this.log('Error de moderación. ¿El bot es administrador del grupo? ' + e.message); }
   }
 
-  // ---- comando .bin (info pública de los primeros 6-8 dígitos) ----
-  async handleBin(m) {
-    const jid = m.key.remoteJid;
-    const text = this.getText(m);
-    if (!jid || !/^\s*[.!/]bin\b/i.test(text)) return;
-    if (!this.rentalOk || !this.config.binCommandEnabled) return;
-    if (jid.endsWith('@g.us') && !this.isManagedGroup(jid)) return;
-    if (!jid.endsWith('@g.us') && !/@(s\.whatsapp\.net|lid)$/.test(jid)) return; // ignora estados y canales
-    const reply = await handleBinCommand(text, m.key.participant || jid);
-    if (!reply || !this.isConnected) return;
-    await this.sock.sendMessage(jid, { text: reply }, { quoted: m });
-    this.log('Respondí .bin en ' + (this.groupList.find(g => g.id === jid)?.subject || jid.split('@')[0]) + '.');
-  }
-
   // ---- comando de dueño: .ban (expulsa a alguien del grupo; solo admins) ----
   async handleBan(m) {
     const c = this.config;
@@ -1015,7 +999,7 @@ class Session {
       return;
     } // otro número de este panel: evita que dos bots platiquen sin fin
     let text = this.getText(m).trim();
-    if (/^\s*[.!/](bin|ban)\b/i.test(text)) return;          // .bin y .ban los atienden sus propias funciones
+    if (/^\s*[.!/]ban\b/i.test(text)) return;                // .ban lo atiende su propia función
     let kind = this.mediaKind(m);
     if (!text && !kind) return;                              // sin texto ni archivo: nada que atender
     if (isPrivate && kind === 'audio' && !text && !(c.tgBridgeEnabled && c.tgBot)) {   // nota de voz: se pasa a texto y sigue como mensaje normal
