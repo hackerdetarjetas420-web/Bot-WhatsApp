@@ -610,9 +610,9 @@ app.get('/s/:id', (req, res) => {
     <label class="chk"><input type="checkbox" name="weeklyEnabled" ${c.weeklyEnabled ? 'checked' : ''}> Mandármelo por WhatsApp cada lunes</label>
     ${s.ownerPhone ? '' : `<p role="status">Para recibirlo, <a href="/s/${s.id}?ver=persona">pon tu número personal</a>.</p>`}<button>Guardar</button></section></form>`; } },
     grupos: { name: 'Elegir grupos', info: () => c.groupJids.length + (c.groupJids.length === 1 ? ' grupo elegido' : ' grupos elegidos'), html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="grupos"><section><h2>Elegir grupos</h2>
-    <p><small>Marca los grupos donde este número enviará avisos y moderará.</small></p>
+    <p><small>Marca en cuáles grupos trabaja este número. No manda ni borra nada hasta que programes un mensaje o actives la Moderación.</small></p>
     <div class="grps">${groups}</div>
-    <label class="chk"><input type="checkbox" name="enabled" ${c.enabled ? 'checked' : ''}> Avisos y moderación activos</label>
+    <label class="chk"><input type="checkbox" name="enabled" ${c.enabled ? 'checked' : ''}> Permitir mensajes programados y moderación en estos grupos</label>
     <label class="chk"><input type="checkbox" name="autoReplyGroups" ${c.autoReplyGroups ? 'checked' : ''}> Responder en los grupos marcados, solo cuando lo mencionen con @ o respondan a sus mensajes</label>
     <label>En grupos: respuesta corta cuando lo mencionan sin una pregunta clara</label>
     <input name="autoReplyGroupHint" value="${esc(c.autoReplyGroupHint)}">
@@ -636,10 +636,11 @@ app.get('/s/:id', (req, res) => {
     <label>Intervalo de avisos (minutos)</label><input name="intervalMinutes" type="number" min="1" value="${c.intervalMinutes}">
     <label>Mensaje automático</label><textarea name="scheduledMessage" rows="3">${esc(c.scheduledMessage)}</textarea>
     <button>Guardar</button></section></form>` },
-    moderacion: { name: 'Moderación', info: () => c.enabled && c.groupJids.length ? 'Activada' : 'Apagada', html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="moderacion"><section><h2>Moderación</h2>
+    moderacion: { name: 'Moderación', info: () => c.enabled && c.modEnabled && c.groupJids.length ? 'Activada' : 'Apagada', html: () => `<form method="post" action="/s/${s.id}/save"><input type="hidden" name="seccion" value="moderacion"><section><h2>Moderación</h2>
     <p><small>El bot borra el mensaje, advierte y, si insisten, expulsa. Necesita ser administrador del grupo.</small></p>
     ${c.groupJids.length ? '' : `<p role="status">Primero <a href="/s/${s.id}?ver=grupos">elige tus grupos</a>.</p>`}
     ${c.enabled ? '' : `<p role="status">Los avisos y la moderación están apagados. Se encienden en <a href="/s/${s.id}?ver=grupos">Elegir grupos</a>.</p>`}
+    <label class="chk"><input type="checkbox" name="modEnabled" ${c.modEnabled ? 'checked' : ''}> Moderar los grupos elegidos</label>
     <label>Palabras prohibidas (separadas por coma)</label><input name="blockedWords" value="${esc(c.blockedWords.join(', '))}">
     <label class="chk"><input type="checkbox" name="blockLinks" ${c.blockLinks ? 'checked' : ''}> Bloquear enlaces</label>
     <label>Máximo de mensajes por ventana</label><input name="maxMessagesPerWindow" type="number" min="2" value="${c.maxMessagesPerWindow}">
@@ -889,6 +890,7 @@ const SAVERS = {
     c.scheduledMessage = String(b.scheduledMessage || '').trim();
   },
   moderacion(c, b, isAdmin) {
+    c.modEnabled = b.modEnabled === 'on';
     c.blockedWords = String(b.blockedWords || '').split(',').map(x => x.trim()).filter(Boolean);
     c.blockLinks = b.blockLinks === 'on';
     c.maxMessagesPerWindow = Math.max(2, Number(b.maxMessagesPerWindow) || 6);

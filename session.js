@@ -143,6 +143,9 @@ const topicWordsOf = rule => {
   }
   return [];
 };
+// Le quita las groserías al mensaje para ver si, además, trae una pregunta.
+const withoutRude = (text, words) => String(text).split(/\s+/).filter(w => { const n = norm(w).replace(/[^a-z0-9ñ]+/g, ''); return !n || !words.some(r => matchWhole(n, r)); }).join(' ').trim();
+const ASKS_RE = /\b(cuanto|cuanta|cuantos|cuesta|cuestan|precio|precios|costo|donde|cuando|horario|que hora|tienen|venden|hacen|aceptan|abren|cierran|cita|pedido|informacion)\b/;
 const today = () => new Date().toLocaleDateString('es-MX', { timeZone: 'America/Cancun' });
 let cachedVersion = null;
 async function waVersion() {
@@ -157,12 +160,13 @@ const DEFAULT_RUDE = ['pendejo','pendeja','pendejos','estupido','estupida','idio
   'chinga','chingas','chinga tu','chingada','chingado','verga','vergas','joto','jotos','marica','maricon','maricones',
   'mierda','malparido','gonorrea','hijo de puta','hija de puta','hijo de perra','hdp','vrg','ctm','pndj','mrd','estupidez','estupideces'];
 
+const OLD_NOTICE = '📢 Aviso del grupo: mantengamos el orden y respetemos las reglas.';
 const DEFAULTS = {
   name: '', client: '', notes: '', phone: '',
   createdAt: 0, expiresAt: 0, active: true,
   groupJids: [], intervalMinutes: 60,
-  scheduledMessage: '📢 Aviso del grupo: mantengamos el orden y respetemos las reglas.',
-  enabled: true, blockedWords: [], blockLinks: true, maxMessagesPerWindow: 6, windowSeconds: 10,
+  scheduledMessage: '',
+  enabled: true, modEnabled: false, blockedWords: [], blockLinks: true, maxMessagesPerWindow: 6, windowSeconds: 10,
   warningsBeforeKick: 1, adminNumbers: [], profileStatus: '',
   kickMessage: '🚨 EXPULSIÓN AUTOMÁTICA\n═══════════════════\n\n👤 Usuario: {nombre}\n┝ Alias: {alias}\n┕ ID: {id}\n\n🛡️ Expulsado por: {motivo}',
   telegramBridgeEnabled: false, telegramGroupJid: '',
@@ -194,9 +198,35 @@ function readJson(file, fallback) {
   try { return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : fallback; }
   catch (e) { console.error('[Multi Bot] Archivo dañado, se usan valores por defecto: ' + file); return fallback; }
 }
+// Guarda en un archivo aparte y lo cambia de golpe: si el servidor se apaga a la mitad, queda el anterior completo.
+function writeJson(file, value, indent) {
+  const tmp = file + '.tmp', fd = fs.openSync(tmp, 'w');
+  try { fs.writeSync(fd, JSON.stringify(value, null, indent)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  fs.renameSync(tmp, file);
+}
+// La configuración trae dueño, renta y respuestas: si está dañada se usa la última copia buena y, si no hay,
+// el número no se carga (sus archivos se conservan). Nunca arranca con valores de fábrica.
+function readConfig(file) {
+  const parse = f => { const v = JSON.parse(fs.readFileSync(f, 'utf8')); if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('formato inválido'); return v; };
+  const bak = file + '.bak';
+  if (!fs.existsSync(file) && !fs.existsSync(bak)) return {};
+  let v;
+  try { v = parse(file); }
+  catch (e) {
+    console.error('[Multi Bot] Configuración dañada (' + e.message + '): ' + file);
+    try { v = parse(bak); } catch { throw new Error('configuración dañada y sin copia buena'); }
+    if (fs.existsSync(file)) fs.copyFileSync(file, file + '.danado');
+    writeJson(file, v, 2);
+    console.error('[Multi Bot] Se recuperó con la última copia buena: ' + bak);
+    return v;
+  }
+  try { writeJson(bak, v, 2); } catch (e) { console.error('[Multi Bot] No se pudo guardar la copia de la configuración: ' + e.message); }
+  return v;
+}
 const MAX_RULES = 500, MAX_PENDING = 100;
 const SCHEDULE_GAP_MS = 3000;
 const MAX_AUDIO_SECONDS = 180;
+const LATE_MAX_MS = 12 * 3600000, LATE_WAIT_MS = 8000, LATE_GAP_MS = 5000;   // atrasados: hasta 12 horas
 const GATHER_MS = 2500;   // espera para juntar mensajes seguidos del mismo cliente
 // audio:/video: solo mandan archivos multimedia del repo, nunca otro archivo (código, usuarios, claves).
 const AUDIO_TYPES = { '.ogg': 'audio/ogg; codecs=opus', '.opus': 'audio/ogg; codecs=opus', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4' };
@@ -214,7 +244,12 @@ function findMedia(name, folder, types) {
 // Hora de Cancún (UTC-5 todo el año): { day: 'AAAA-MM-DD', time: 'HH:MM', dow: 0-6, min: minutos del día }
 const localNow = (ms = Date.now()) => { const d = new Date(ms - 5 * 3600000), iso = d.toISOString(); return { day: iso.slice(0, 10), time: iso.slice(11, 16), dow: d.getUTCDay(), min: d.getUTCHours() * 60 + d.getUTCMinutes() }; };
 const toMin = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
-const HUMAN_RE = /\b(hablar|hablo|comunicar\w*|contactar\w*|pasame|pasas|pasar|atienda|atender|quiero|necesito)\b.*\b(persona|humano|alguien|asesor\w*|agente|encargad\w|duen\w|gerente|ejecutiv\w)\b|^(asesor\w?|humano|agente|persona|persona real)$/;
+// Pide hablar con alguien. "una cita para una persona" no cuenta: tiene que pedir que lo comuniquen o lo atiendan.
+const WHO = '(?:persona|humano|alguien|asesor\\w*|agente|encargad\\w|duen\\w|gerente|ejecutiv\\w)';
+const HUMAN_RE = new RegExp(
+  '\\b(?:hablar|hablo|hable|comunicar\\w*|comunica\\w*|comuniqu\\w*|contactar\\w*|pasame|paseme|pasas|pasenme|pasar con|me (?:puede|pueden|puedes|podria|podrian|podrias) pasar|me atienda\\w*|me atiende\\w*|me (?:puede|pueden|puedes|podria) atender|que me atienda\\w*)\\b(?:(?!\\bpara\\b).)*?\\b' + WHO + '\\b' +
+  '|\\b(?:quiero|quisiera|necesito|ocupo) (?:que |a |al |con )?(?:un |una |el |la |algun |alguna )?' + WHO + '(?= (?:real|de verdad|que me (?:atienda|ayude|conteste)|me (?:atienda|ayude|conteste)|por favor|porfa|ya)\\b|$)' +
+  '|^(?:asesor\\w?|humano|agente|persona|persona real)$');
 const IMG = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 const MAX_PRODUCTS = 60;
 const newId = () => require('crypto').randomBytes(5).toString('hex');
@@ -244,7 +279,13 @@ class Session {
     this.cfgFile = path.join(dir, 'config.json');
     this.bcFile = path.join(dir, 'broadcast.json');
     this.msgFile = path.join(dir, 'mensajes.json');
-    this.config = { ...DEFAULTS, ...readJson(this.cfgFile, {}) };
+    const saved = readConfig(this.cfgFile);
+    this.config = { ...DEFAULTS, ...saved };
+    // Antes la moderación y el aviso repetido venían encendidos. Quien ya tiene grupos se queda como estaba.
+    if (saved.modEnabled === undefined) {
+      this.config.modEnabled = this.config.groupJids.length > 0;
+      if (!this.config.modEnabled && this.config.scheduledMessage === OLD_NOTICE) this.config.scheduledMessage = '';
+    }
     // Números de clientes que nacieron con valores del dueño del panel: se limpian una sola vez.
     if (this.config.owner && !this.config.clientDefaults) {
       this.config.clientDefaults = true;
@@ -259,6 +300,7 @@ class Session {
     this.groupList = readJson(path.join(dir, 'grupos.json'), []); if (!Array.isArray(this.groupList)) this.groupList = []; this.recent = new Map(); this.warnings = new Map(); this.logs = [];
     this.greeted = new Map(); this.lastAuto = new Map(); this.rudeWarned = new Map(); this.topics = new Map();
     this.inbox = new Map(); this.chats = new Map();
+    this.late = []; this.lateTimer = null; this.lateRunning = false;
     this.lastSent = Date.now(); this.sendingAvisos = false; this.bcRunning = false;
     const list = name => { const v = readJson(path.join(dir, name), []); return Array.isArray(v) ? v : []; };
     this.pausedChats = new Map(list('pausas.json').filter(x => x && x.until > Date.now()).map(x => [x.key, x]));
@@ -343,7 +385,7 @@ class Session {
   }
 
   // ---- preguntas que el bot no supo contestar con el conocimiento ----
-  savePending() { if (this.deleted) return; try { fs.writeFileSync(this.pendFile, JSON.stringify(this.pending)); } catch (e) { console.error(`[${this.id}] No se pudo guardar pendientes: ${e.message}`); } }
+  savePending() { if (this.deleted) return; try { writeJson(this.pendFile, this.pending); } catch (e) { console.error(`[${this.id}] No se pudo guardar pendientes: ${e.message}`); } }
   notePending(who, text) {
     const q = String(text || '').trim().slice(0, 300);
     const words = [...new Set(tokens(q))];
@@ -386,7 +428,7 @@ class Session {
   }
 
   // ---- pasar a una persona ----
-  saveList(name, value) { if (this.deleted) return; try { fs.writeFileSync(path.join(this.dir, name), JSON.stringify(value)); } catch (e) { console.error(`[${this.id}] No se pudo guardar ${name}: ${e.message}`); } }
+  saveList(name, value) { if (this.deleted) return; try { writeJson(path.join(this.dir, name), value); } catch (e) { console.error(`[${this.id}] No se pudo guardar ${name}: ${e.message}`); } }
   // Todas las formas en que WhatsApp puede identificar este chat (teléfono e ID interno).
   chatKeys(m) { return [...new Set([m.key.remoteJid, m.key.senderPn, m.key.senderLid, m.key.remoteJidAlt, m.key.recipientPn, m.key.recipientLid].map(contactKey).filter(Boolean))]; }
   isPaused(m) { return this.chatKeys(m).some(k => (this.pausedChats.get(k)?.until || 0) > Date.now()); }
@@ -596,22 +638,22 @@ class Session {
   }
 
   // ---- utilidades ----
-  save() { if (this.deleted) return; try { fs.writeFileSync(this.cfgFile, JSON.stringify(this.config, null, 2)); } catch (e) { console.error(`[${this.id}] No se pudo guardar config: ${e.message}`); } }
-  saveBroadcast() { if (this.deleted) return; try { fs.writeFileSync(this.bcFile, JSON.stringify(this.broadcast)); } catch (e) { console.error(`[${this.id}] No se pudo guardar envío: ${e.message}`); } }
+  save() { if (this.deleted) return; try { writeJson(this.cfgFile, this.config, 2); } catch (e) { console.error(`[${this.id}] No se pudo guardar config: ${e.message}`); } }
+  saveBroadcast() { if (this.deleted) return; try { writeJson(this.bcFile, this.broadcast); } catch (e) { console.error(`[${this.id}] No se pudo guardar envío: ${e.message}`); } }
   log(s) {
     this.logs.unshift(new Date().toLocaleString('es-MX', { timeZone: 'America/Cancun' }) + ' — ' + s);
     this.logs = this.logs.slice(0, 80);
     console.info(`[${this.config.name || this.id}] ${s}`);
   }
   // Registro de mensajes: guarda qué preguntó el cliente y qué contestó el bot (para revisarlo en el panel).
-  recordMsg(who, q, a) {
+  recordMsg(who, q, a, answered = true) {
     if (this.deleted) return;
-    this.bump('answered');
+    if (answered) this.bump('answered');
     this.msgLog.unshift({ at: Date.now(), who: String(who || ''), q: String(q || '').slice(0, 500), a: String(a || '').slice(0, 1000) });
     if (this.msgLog.length > 200) this.msgLog = this.msgLog.slice(0, 200);
-    try { fs.writeFileSync(this.msgFile, JSON.stringify(this.msgLog)); } catch (e) { console.error(`[${this.id}] No se pudo guardar el registro de mensajes: ${e.message}`); }
+    try { writeJson(this.msgFile, this.msgLog); } catch (e) { console.error(`[${this.id}] No se pudo guardar el registro de mensajes: ${e.message}`); }
   }
-  clearMsgLog() { this.msgLog = []; try { fs.writeFileSync(this.msgFile, '[]'); } catch {} }
+  clearMsgLog() { this.msgLog = []; try { writeJson(this.msgFile, []); } catch {} }
   get label() { return this.config.name || this.config.phone || this.id; }
   get expired() { return this.config.expiresAt > 0 && Date.now() > this.config.expiresAt; }
   get rentalOk() { return this.config.active && !this.expired; }
@@ -703,6 +745,7 @@ class Session {
           this.refreshGroups(3000);
           this.applyProfileStatus();
           this.runBroadcast();
+          if (this.late.length) this.scheduleLate();
         }
         if (u.connection === 'close') {
           const err = u.lastDisconnect?.error;
@@ -735,7 +778,9 @@ class Session {
       socket.ev.on('groups.update', () => this.refreshGroups(5000));
       socket.ev.on('group-participants.update', () => this.refreshGroups(5000));
       socket.ev.on('messages.upsert', async ({ messages, type }) => {
-        if (this.sock !== socket || type !== 'notify') return;
+        if (this.sock !== socket) return;
+        if (type === 'append') return this.keepLate(messages);   // llegaron mientras el número estaba desconectado
+        if (type !== 'notify') return;
         for (const m of messages) {
           if (m.key.fromMe) this.handleOwnReply(m).catch(e => this.log('Error al pausar el chat: ' + e.message));
           await this.handleBan(m).catch(e => this.log('Error en .ban: ' + e.message));
@@ -887,7 +932,7 @@ class Session {
   async moderate(m) {
     const c = this.config;
     const jid = m.key.remoteJid;
-    if (!this.rentalOk || !c.enabled || !jid?.endsWith('@g.us') || m.key.fromMe || !this.isManagedGroup(jid)) return;
+    if (!this.rentalOk || !c.enabled || !c.modEnabled || !jid?.endsWith('@g.us') || m.key.fromMe || !this.isManagedGroup(jid)) return;
     const sender = m.key.participant || '';
     // WhatsApp a veces identifica al participante con un ID interno (@lid); se revisan también sus alias.
     if (!sender || this.isProtected(jid, sender, m.key.participantPn, m.key.participantAlt, m.key.participantLid)) return;
@@ -1021,6 +1066,49 @@ class Session {
     this.drainInbox(flKey, box).catch(e => this.log('Error en respuesta automática: ' + e.message));
   }
 
+  // ---- mensajes que llegaron con el número desconectado ----
+  keepLate(messages) {
+    for (const m of messages) {
+      const jid = m.key?.remoteJid;
+      if (!jid || !/@(s\.whatsapp\.net|lid)$/.test(jid)) continue;               // solo clientes en privado
+      if (m.key.fromMe) this.handleOwnReply(m).catch(e => this.log('Error al pausar el chat: ' + e.message));
+      if (Date.now() - Number(m.messageTimestamp || 0) * 1000 < LATE_MAX_MS) this.late.push(m);
+    }
+    if (this.late.length > 1000) this.late = this.late.slice(-1000);
+    if (this.late.length) this.scheduleLate();
+  }
+  scheduleLate() {
+    clearTimeout(this.lateTimer);
+    this.lateTimer = setTimeout(() => this.answerLate().catch(e => this.log('Error con los mensajes atrasados: ' + e.message)), LATE_WAIT_MS);   // espera a que acaben de llegar
+    this.lateTimer.unref?.();
+  }
+  async answerLate() {
+    if (this.lateRunning) return this.scheduleLate();
+    if (!this.isConnected) return;                                               // se retoma al reconectar
+    this.lateRunning = true;
+    try {
+      const all = this.late.splice(0), at = m => Number(m.messageTimestamp || 0) * 1000, chats = new Map();
+      const mine = all.filter(m => m.key.fromMe && !this.sentIds.has(m.key.id));
+      for (const m of all) {
+        if (m.key.fromMe) continue;
+        if (await this.handleOptOut(m).catch(e => { this.log('Error al registrar la baja: ' + e.message); return true; })) continue;
+        const keys = this.chatKeys(m), who = m.key.remoteJid.split('@')[0], phone = this.phoneOf(m);
+        if (at(m) < (this.config.linkedAt || 0)) continue;                        // de antes de vincular el bot
+        if (mine.some(x => at(x) >= at(m) && this.chatKeys(x).some(k => keys.includes(k)))) continue;   // ya le contestó el dueño
+        if (this.msgLog.some(x => [who, phone].includes(x.who) && x.at >= at(m))) continue;             // ya le contestó el bot
+        if (!chats.has(m.key.remoteJid)) chats.set(m.key.remoteJid, []);
+        chats.get(m.key.remoteJid).push(m);
+      }
+      const list = [...chats.values()];
+      if (list.length) this.log(`Llegaron mensajes de ${list.length} cliente(s) mientras no había conexión. Se contestan poco a poco.`);
+      for (const [i, items] of list.entries()) {
+        if (!this.isConnected) { this.late.unshift(...list.slice(i).flat()); return; }
+        for (const m of items) await this.autoReply(m).catch(e => this.log('Error en respuesta automática: ' + e.message));
+        if (i < list.length - 1) await sleep(LATE_GAP_MS + Math.random() * LATE_GAP_MS);   // sin ráfagas: WhatsApp las toma como spam
+      }
+    } finally { this.lateRunning = false; }
+  }
+
   // Nota de voz → texto. Devuelve null si está apagado, no hay IA, es muy larga, se acabó el límite del día o no se entendió.
   async hearAudio(m) {
     const c = this.config, a = this.innerMsg(m).audioMessage, who = m.key.remoteJid.split('@')[0];
@@ -1092,18 +1180,23 @@ class Session {
     const now = Date.now();
     // 0) regla de respeto: si el mensaje trae groserías, pide un trato cordial (con descanso para no repetir)
     if (c.respectEnabled !== false && text) {
-      const lowR = norm(text);
-      const rude = [...DEFAULT_RUDE, ...(c.rudeWords || [])].map(w => norm(w)).filter(Boolean).some(w => matchWhole(lowR, w));
-      if (rude) {
-        const cd = Math.max(0, Number(c.respectCooldownMin) || 0) * 60000;
-        if (now - (this.rudeWarned.get(flKey) || 0) >= cd && this.isConnected) {
+      const lowR = norm(text), words = [...DEFAULT_RUDE, ...(c.rudeWords || [])].map(w => norm(w)).filter(Boolean);
+      const rude = words.some(w => matchWhole(lowR, w));
+      const rest = rude ? withoutRude(text, words) : '', low = norm(rest).replace(/[^a-z0-9ñ ]+/g, ' ').trim();
+      // Muchos clientes hablan con groserías sin insultar: si trae una pregunta, se le contesta.
+      if (rude && low && !GREETING_RE.test(low) && (this.flows.has(flKey) || HUMAN_RE.test(low) || ASKS_RE.test(low) || findRule(this.allRules(), rest, []))) text = rest;
+      else if (rude) {
+        const cd = Math.max(0, Number(c.respectCooldownMin) || 0) * 60000, who = this.phoneOf(m) || jid.split('@')[0];
+        const first = now - (this.rudeWarned.get(flKey) || 0) >= cd && this.isConnected, msg = (c.respectMessage || '🙏 Te pido respeto para poder ayudarte.').replace(/\\n/g, '\n');
+        if (first) {
           this.rudeWarned.set(flKey, now);
           this.lastAuto.set(flKey, now);
-          const msg = (c.respectMessage || '🙏 Te pido respeto para poder ayudarte.').replace(/\\n/g, '\n');
           await this.showTyping(jid, msg);
           await this.sock.sendMessage(jid, { text: msg });
           this.log('Pedí respeto a ' + jid.split('@')[0] + ' (mensaje ofensivo).');
+          if (isPrivate) await this.notifyOwner(`⚠️ Un cliente molesto o grosero escribió: ${this.phoneOf(m) ? '+' + who : 'un cliente'}\nDijo: “${text.slice(0, 300)}”\n\nEl bot le pidió respeto. Si quieres, contéstale tú.`);
         }
+        this.recordMsg(who, text, first ? msg : '(El bot no contestó: solo traía groserías.)', first);
         return;                                                // no sigue con la respuesta normal
       }
     }
@@ -1323,7 +1416,7 @@ class Session {
     const keys = [jid, m.key.senderPn, m.key.senderLid, m.key.remoteJidAlt, m.key.participantPn, m.key.participantLid].map(contactKey).filter(Boolean);
     if (!out && !(t === 'alta' && keys.some(k => this.optOuts.has(k)))) return false;
     for (const k of keys) out ? this.optOuts.add(k) : this.optOuts.delete(k);
-    if (!this.deleted) fs.writeFileSync(this.bajaFile, JSON.stringify([...this.optOuts]));
+    if (!this.deleted) writeJson(this.bajaFile, [...this.optOuts]);
     this.log((out ? 'Baja' : 'Alta') + ' de envíos: ' + jid.split('@')[0] + '.');
     if (this.isConnected) await this.sock.sendMessage(jid, { text: out ? '✅ Listo, ya no recibirás nuestros envíos. Si cambias de opinión, escribe ALTA.' : '✅ Listo, volverás a recibir nuestros envíos.' });
     return true;
