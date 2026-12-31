@@ -376,7 +376,7 @@ const TOUCH = `<script>(function(){var d=document,seen={};
   d.addEventListener('submit',function(e){if(e.defaultPrevented||/respaldo/.test(e.target.action))return;var b=e.submitter||e.target.querySelector('button:not([type=button])');d.documentElement.classList.add('go');if(b){b.setAttribute('aria-busy','true');setTimeout(function(){b.disabled=true;},0);setTimeout(reset,40000);}});
   function reset(){d.documentElement.classList.remove('go');d.querySelectorAll('[aria-busy]').forEach(function(b){b.disabled=false;b.removeAttribute('aria-busy');});}
   addEventListener('pageshow',reset);})();</script>`;
-const page = (title, body, refresh = 0) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover,interactive-widget=resizes-visual">${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<meta name="theme-color" content="#000000"><title>${esc(title)}</title><style>${CSS}</style>${DEFS}${body}${TOUCH}</html>`;
+const page = (title, body, refresh = 0) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover,interactive-widget=resizes-visual">${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<meta name="theme-color" content="#050a18"><title>${esc(title)}</title><style>${CSS}</style>${DEFS}${body}${TOUCH}</html>`;
 
 // ---- Panel principal ----
 app.get('/', (req, res) => {
